@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { realpath } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,15 @@ const reportSchema = z.object({
 });
 
 function reviewSnapshot(project) {
+  const index = new Map();
+  const indexed = execFileSync('git', ['-C', project, 'ls-files', '--stage', '-z'], {
+    encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
+  for (const entry of indexed.split('\0')) {
+    if (!entry) continue;
+    const match = /^(\d+) ([0-9a-f]+) (\d)\t(.+)$/s.exec(entry);
+    if (match) index.set(match[4], [...(index.get(match[4]) ?? []), { mode: match[1], oid: match[2], stage: Number(match[3]) }]);
+  }
   const raw = execFileSync('git', ['-C', project, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
     encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
@@ -34,12 +44,15 @@ function reviewSnapshot(project) {
     let sha256 = null;
     try {
       const stat = lstatSync(absolutePath);
-      const content = stat.isSymbolicLink() ? Buffer.from(readlinkSync(absolutePath)) : readFileSync(absolutePath);
+      const content = stat.isSymbolicLink() ? Buffer.from(readlinkSync(absolutePath))
+        : stat.isDirectory() ? Buffer.from(reviewSnapshot(absolutePath).fingerprint)
+          : readFileSync(absolutePath);
       sha256 = createHash('sha256').update(content).digest('hex');
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
-    changes.push({ status, path: relativePath, ...(originalPath ? { original_path: originalPath } : {}), sha256 });
+    changes.push({ status, path: relativePath, ...(originalPath ? { original_path: originalPath } : {}), sha256,
+      index_entries: index.get(relativePath) ?? [] });
   }
   changes.sort((a, b) => a.path.localeCompare(b.path));
   return { changes, fingerprint: createHash('sha256').update(JSON.stringify(changes)).digest('hex') };
@@ -140,7 +153,8 @@ function createStore(db, project) {
     receive() {
       confirmed('worker');
       return transaction(() => {
-        if (db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification') LIMIT 1").get()) return null;
+        const active = db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification') LIMIT 1").get();
+        if (active) return task(active.id);
         const next = db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
         if (!next) return null;
         const current = task(next.id);
@@ -244,40 +258,62 @@ function toolResponse(value) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }] };
 }
 
-function registerTools(store) {
+function registerTools(store, roleContext) {
   const server = new McpServer({ name: 'freebuff-task-exchange', version: '0.1.0' });
-  const register = (name, description, inputSchema, fn) => server.registerTool(name, { description, inputSchema }, async (args) => {
-    try { return toolResponse(fn(args)); }
+  const register = (name, role, description, inputSchema, fn) => server.registerTool(name, { description, inputSchema }, async (args) => {
+    try {
+      if (role !== 'either' && roleContext.getStore() !== role) throw new Error(`This tool requires the ${role} role`);
+      return toolResponse(fn(args));
+    }
     catch (error) { return { content: [{ type: 'text', text: error.message }], isError: true }; }
   });
-  register('confirm_project', 'Confirm the selected project path before exchanging work.', z.object({ agent: z.enum(['coordinator', 'worker']), project_path: z.string() }), ({ agent, project_path }) => store.confirm(agent, project_path));
-  register('submit_task', 'Queue a task; reuse request_id to retry safely.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions));
-  register('submit_review', 'Queue a read-only Git worktree review. The worker must inspect every changed file, run no project commands, and make no edits. The bridge records changed files when claimed and checks them again on completion.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions, 'review'));
-  register('receive_task', 'Claim the oldest queued task if no task is active.', z.object({}), () => store.receive());
-  register('complete_task', 'Submit a structured report for the active task. For reviews, include reviewed_files for every path in review_input; the bridge adds the initial snapshot and change-during-review flag.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
-  register('get_task', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => store.get(task_id, agent));
-  register('request_clarification', 'Ask the coordinator about the active task.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.clarify(task_id, message));
-  register('reply_clarification', 'Answer the worker and return the task to active work.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.reply(task_id, message));
-  register('request_cancellation', 'Cancel queued work or request cancellation of claimed work.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.cancel(task_id));
-  register('acknowledge_cancellation', 'Confirm that the worker stopped after a cancellation request.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.acknowledgeCancellation(task_id));
-  register('resume_task', 'Requeue an interrupted task explicitly.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.resume(task_id));
+  register('confirm_project', 'either', 'Confirm the selected project path before exchanging work.', z.object({ agent: z.enum(['coordinator', 'worker']), project_path: z.string() }), ({ agent, project_path }) => {
+    if (agent !== roleContext.getStore()) throw new Error('Agent role does not match the connection credential');
+    return store.confirm(agent, project_path);
+  });
+  register('submit_task', 'coordinator', 'Queue a task; reuse request_id to retry safely.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions));
+  register('submit_review', 'coordinator', 'Queue a read-only Git worktree review. The worker must inspect every changed file, run no project commands, and make no edits. The bridge records changed files when claimed and checks them again on completion.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions, 'review'));
+  register('receive_task', 'worker', 'Claim or recover the active task, otherwise claim the oldest queued task.', z.object({}), () => store.receive());
+  register('complete_task', 'worker', 'Submit a structured report for the active task. For reviews, include reviewed_files for every path in review_input; the bridge adds the initial snapshot and change-during-review flag.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
+  register('get_task', 'either', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => {
+    if (agent && agent !== roleContext.getStore()) throw new Error('Agent role does not match the connection credential');
+    return store.get(task_id, roleContext.getStore());
+  });
+  register('request_clarification', 'worker', 'Ask the coordinator about the active task.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.clarify(task_id, message));
+  register('reply_clarification', 'coordinator', 'Answer the worker and return the task to active work.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.reply(task_id, message));
+  register('request_cancellation', 'coordinator', 'Cancel queued work or request cancellation of claimed work.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.cancel(task_id));
+  register('acknowledge_cancellation', 'worker', 'Confirm that the worker stopped after a cancellation request.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.acknowledgeCancellation(task_id));
+  register('resume_task', 'coordinator', 'Requeue an interrupted task explicitly.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.resume(task_id));
   return server;
 }
 
-export async function startBridge({ project, db, port = 3999 }) {
+export async function startBridge({ project, db, port = 3999, roleTokens }) {
+  if (!roleTokens?.coordinator || !roleTokens?.worker || roleTokens.coordinator === roleTokens.worker) {
+    throw new Error('Distinct coordinator and worker credentials are required');
+  }
   const canonicalProject = await realpath(project);
   const database = new DatabaseSync(db);
   let store;
   try { store = createStore(database, canonicalProject); }
   catch (error) { database.close(); throw error; }
-  const handler = createMcpHandler(() => registerTools(store));
+  const roleContext = new AsyncLocalStorage();
+  const handler = createMcpHandler(() => registerTools(store, roleContext));
   const nodeHandler = toNodeHandler(handler);
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
   const httpServer = createServer((req, res) => {
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
     if (req.url !== '/mcp') { res.writeHead(404); res.end(); return; }
-    void nodeHandler(req, res);
+    const supplied = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+    const matches = (expected) => {
+      if (!supplied) return false;
+      const actualBytes = Buffer.from(supplied);
+      const expectedBytes = Buffer.from(expected);
+      return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+    };
+    const role = matches(roleTokens.coordinator) ? 'coordinator' : matches(roleTokens.worker) ? 'worker' : null;
+    if (!role) { res.writeHead(401); res.end('Unauthorized'); return; }
+    roleContext.run(role, () => { void nodeHandler(req, res); });
   });
   await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(port, '127.0.0.1', resolve); });
   return {
@@ -296,7 +332,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('Usage: node src/server.js --project /absolute/project --db /absolute/tasks.sqlite [--port 3999]');
     process.exit(2);
   }
-  startBridge({ project: value('--project'), db: value('--db'), port: process.argv.includes('--port') ? Number(value('--port')) : 3999 })
+  startBridge({ project: value('--project'), db: value('--db'), port: process.argv.includes('--port') ? Number(value('--port')) : 3999,
+    roleTokens: { coordinator: process.env.BRIDGE_COORDINATOR_TOKEN, worker: process.env.BRIDGE_WORKER_TOKEN } })
     .then(bridge => console.error(`MCP bridge listening at ${bridge.url}`))
     .catch(error => { console.error(error); process.exitCode = 1; });
 }

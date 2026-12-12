@@ -107,3 +107,75 @@ test('restart interrupts claimed work until explicit resumption', async (t) => {
   await call(coordinator, 'resume_task', { task_id: task.id });
   assert.equal((await call(worker, 'receive_task', {})).id, task.id);
 });
+
+test('clarification stays attached to its task and is visible after restart', async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  let coordinator = await f.connect();
+  let worker = await f.connect();
+  await call(coordinator, 'confirm_project', { agent: 'coordinator', project_path: f.project });
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const first = await call(coordinator, 'submit_task', { request_id: 'clarify-1', title: 'Review', instructions: 'Check changes' });
+  const second = await call(coordinator, 'submit_task', { request_id: 'clarify-2', title: 'Other', instructions: 'Check other changes' });
+  await call(worker, 'receive_task', {});
+  const asked = await call(worker, 'request_clarification', { task_id: first.id, message: 'Which commit?' });
+  assert.equal(asked.status, 'awaiting_clarification');
+  assert.deepEqual(asked.messages.map(({ agent, message }) => ({ agent, message })), [{ agent: 'worker', message: 'Which commit?' }]);
+  assert.deepEqual((await call(coordinator, 'get_task', { task_id: second.id })).messages, []);
+  const answered = await call(coordinator, 'reply_clarification', { task_id: first.id, message: 'Use the worktree diff.' });
+  assert.equal(answered.status, 'active');
+  await f.stop();
+  await f.start();
+  coordinator = await f.connect();
+  worker = await f.connect();
+  const saved = await call(worker, 'get_task', { agent: 'worker', task_id: first.id });
+  assert.equal(saved.status, 'interrupted');
+  assert.deepEqual(saved.messages.map(({ agent, message }) => ({ agent, message })), [
+    { agent: 'worker', message: 'Which commit?' },
+    { agent: 'coordinator', message: 'Use the worktree diff.' },
+  ]);
+});
+
+test('cancelled queued work is skipped and running cancellation waits for acknowledgement', async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const coordinator = await f.connect();
+  const worker = await f.connect();
+  await call(coordinator, 'confirm_project', { agent: 'coordinator', project_path: f.project });
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const queued = await call(coordinator, 'submit_task', { request_id: 'cancel-queued', title: 'Old', instructions: 'Review old' });
+  const running = await call(coordinator, 'submit_task', { request_id: 'cancel-running', title: 'Current', instructions: 'Review current' });
+  assert.equal((await call(coordinator, 'request_cancellation', { task_id: queued.id })).status, 'cancelled');
+  assert.equal((await call(worker, 'receive_task', {})).id, running.id);
+  const pending = await call(coordinator, 'request_cancellation', { task_id: running.id });
+  assert.equal(pending.status, 'active');
+  assert.equal(pending.cancellation_requested, true);
+  assert.match(await error(worker, 'complete_task', { task_id: running.id, result: { summary: 'Done', findings: [], checks: [], unverified: [] } }), /cancellation requested/);
+  const acknowledged = await call(worker, 'acknowledge_cancellation', { task_id: running.id });
+  assert.equal(acknowledged.status, 'cancelled');
+  assert.equal(acknowledged.cancellation_requested, false);
+  assert.deepEqual(acknowledged.history.map(({ status }) => status), ['queued', 'active', 'cancellation_requested', 'cancelled']);
+  assert.equal(await call(worker, 'receive_task', {}), null);
+});
+
+test('pending cancellation survives restart and interrupted work cannot resume until acknowledged', async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  let coordinator = await f.connect();
+  let worker = await f.connect();
+  await call(coordinator, 'confirm_project', { agent: 'coordinator', project_path: f.project });
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const task = await call(coordinator, 'submit_task', { request_id: 'cancel-restart', title: 'Review', instructions: 'Read diff' });
+  await call(worker, 'receive_task', {});
+  await call(coordinator, 'request_cancellation', { task_id: task.id });
+  await f.stop();
+  await f.start();
+  coordinator = await f.connect();
+  worker = await f.connect();
+  const saved = await call(coordinator, 'get_task', { task_id: task.id });
+  assert.equal(saved.status, 'interrupted');
+  assert.equal(saved.cancellation_requested, true);
+  assert.equal(await call(worker, 'receive_task', {}), null);
+  assert.match(await error(coordinator, 'resume_task', { task_id: task.id }), /not resumable/);
+  assert.equal((await call(worker, 'acknowledge_cancellation', { task_id: task.id })).status, 'cancelled');
+});

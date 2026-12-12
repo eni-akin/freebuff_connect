@@ -4,7 +4,7 @@ Connect Codex and a terminal-based Freebuff agent through a local MCP task bridg
 
 ## Project status
 
-The local MCP task exchange is implemented. Client integration and the remaining pilot lifecycle tools are tracked in the roadmap.
+The local MCP task exchange and recovery tools are implemented. Client integration is tracked in the roadmap.
 
 ## Run the bridge
 
@@ -17,7 +17,11 @@ npm start -- --project /absolute/path/to/project --db /absolute/path/to/tasks.sq
 
 The service binds only to `127.0.0.1`. Connect both MCP clients to `http://127.0.0.1:3999/mcp` using Streamable HTTP. Start and stop it manually. Keep the database outside the reviewed project if you want its working tree to remain unchanged.
 
-Each client first calls `confirm_project` with the same canonical `project_path` and its `agent` role (`coordinator` or `worker`). The coordinator calls `submit_task` with a stable `request_id`, title, and instructions. Repeating the same request returns the original task; changing its content with the same ID returns an error. The worker calls `receive_task` to claim the oldest queued assignment, then `complete_task` with a report containing `summary`, `findings`, `checks`, and `unverified`. The coordinator calls `get_task` for status, history, and result. A restart marks active work `interrupted`; the coordinator must call `resume_task` to requeue it.
+Each client first calls `confirm_project` with the same canonical `project_path` and its `agent` role (`coordinator` or `worker`). The coordinator calls `submit_task` with a stable `request_id`, title, and instructions. Repeating the same request returns the original task; changing its content with the same ID returns an error. The worker calls `receive_task` to claim the oldest queued assignment, then `complete_task` with a report containing `summary`, `findings`, `checks`, and `unverified`.
+
+During work, the worker can call `request_clarification` with `task_id` and `message`; the task becomes `awaiting_clarification`. The coordinator answers with `reply_clarification`, returning it to `active`. Either participant can inspect status, messages, history, and result using `get_task` (`agent: "worker"` for the worker; omitted for the coordinator).
+
+The coordinator can call `request_cancellation`. A queued task becomes `cancelled` immediately and cannot be claimed. For claimed work, `cancellation_requested` becomes true while the task retains its current status; the worker calls `acknowledge_cancellation` after stopping, which marks it `cancelled`. A restart marks active or clarification-waiting work `interrupted`; the coordinator must call `resume_task` to requeue it. Pending cancellation survives restart and must be acknowledged instead of resumed.
 
 Run the public MCP boundary tests with `npm test`.
 

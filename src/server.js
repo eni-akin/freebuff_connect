@@ -24,6 +24,7 @@ function createStore(db, project) {
       title TEXT NOT NULL,
       instructions TEXT NOT NULL,
       status TEXT NOT NULL,
+      cancellation_requested INTEGER NOT NULL DEFAULT 0,
       result_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -33,7 +34,17 @@ function createStore(db, project) {
       task_id TEXT NOT NULL,
       status TEXT NOT NULL,
       at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS task_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      message TEXT NOT NULL,
+      at TEXT NOT NULL
     );`);
+  if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'cancellation_requested')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN cancellation_requested INTEGER NOT NULL DEFAULT 0');
+  }
   const bound = db.prepare("SELECT value FROM metadata WHERE key = 'project'").get();
   if (bound && bound.value !== project) throw new Error(`Database is bound to ${bound.value}`);
   if (!bound) db.prepare("INSERT INTO metadata(key, value) VALUES ('project', ?)").run(project);
@@ -43,7 +54,7 @@ function createStore(db, project) {
     db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run(status, at, id);
     db.prepare('INSERT INTO task_events(task_id, status, at) VALUES (?, ?, ?)').run(id, status, at);
   };
-  for (const row of db.prepare("SELECT id FROM tasks WHERE status = 'active'").all()) record(row.id, 'interrupted');
+  for (const row of db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification')").all()) record(row.id, 'interrupted');
   const confirmed = (agent) => {
     if (!db.prepare('SELECT agent FROM confirmations WHERE agent = ?').get(agent)) throw new Error(`${agent} must confirm the project first`);
   };
@@ -58,8 +69,10 @@ function createStore(db, project) {
     return {
       id: row.id, request_id: row.request_id, title: row.title,
       instructions: row.instructions, status: row.status,
+      cancellation_requested: Boolean(row.cancellation_requested),
       result: row.result_json ? JSON.parse(row.result_json) : null,
       history: db.prepare('SELECT status, at FROM task_events WHERE task_id = ? ORDER BY id').all(id),
+      messages: db.prepare('SELECT agent, message, at FROM task_messages WHERE task_id = ? ORDER BY id').all(id),
       created_at: row.created_at, updated_at: row.updated_at,
     };
   };
@@ -87,7 +100,7 @@ function createStore(db, project) {
     receive() {
       confirmed('worker');
       return transaction(() => {
-        if (db.prepare("SELECT id FROM tasks WHERE status = 'active' LIMIT 1").get()) return null;
+        if (db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification') LIMIT 1").get()) return null;
         const next = db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
         if (!next) return null;
         record(next.id, 'active');
@@ -99,18 +112,66 @@ function createStore(db, project) {
       return transaction(() => {
         const current = task(id);
         if (current.status === 'completed' && JSON.stringify(current.result) === JSON.stringify(result)) return current;
-        if (current.status !== 'active') throw new Error(`Task is ${current.status}, not active`);
+        if (current.status !== 'active' || current.cancellation_requested) throw new Error(`Task is ${current.status}${current.cancellation_requested ? ' with cancellation requested' : ''}, not completable`);
         db.prepare('UPDATE tasks SET result_json = ? WHERE id = ?').run(JSON.stringify(result), id);
         record(id, 'completed');
         return task(id);
       });
     },
-    get(id) { confirmed('coordinator'); return task(id); },
+    get(id, agent = 'coordinator') { confirmed(agent); return task(id); },
+    clarify(id, message) {
+      confirmed('worker');
+      return transaction(() => {
+        const current = task(id);
+        if (current.status !== 'active' || current.cancellation_requested) throw new Error(`Task is ${current.status}, not available for clarification`);
+        db.prepare('INSERT INTO task_messages(task_id, agent, message, at) VALUES (?, ?, ?, ?)').run(id, 'worker', message, now());
+        record(id, 'awaiting_clarification');
+        return task(id);
+      });
+    },
+    reply(id, message) {
+      confirmed('coordinator');
+      return transaction(() => {
+        const current = task(id);
+        if (current.status !== 'awaiting_clarification' || current.cancellation_requested) throw new Error(`Task is ${current.status}, not awaiting clarification`);
+        db.prepare('INSERT INTO task_messages(task_id, agent, message, at) VALUES (?, ?, ?, ?)').run(id, 'coordinator', message, now());
+        record(id, 'active');
+        return task(id);
+      });
+    },
+    cancel(id) {
+      confirmed('coordinator');
+      return transaction(() => {
+        const current = task(id);
+        if (current.status === 'cancelled' || current.cancellation_requested) return current;
+        if (current.status === 'queued') {
+          record(id, 'cancelled');
+        } else if (['active', 'awaiting_clarification', 'interrupted'].includes(current.status)) {
+          const at = now();
+          db.prepare('UPDATE tasks SET cancellation_requested = 1, updated_at = ? WHERE id = ?').run(at, id);
+          db.prepare('INSERT INTO task_events(task_id, status, at) VALUES (?, ?, ?)').run(id, 'cancellation_requested', at);
+        } else {
+          throw new Error(`Task is ${current.status}, not cancellable`);
+        }
+        return task(id);
+      });
+    },
+    acknowledgeCancellation(id) {
+      confirmed('worker');
+      return transaction(() => {
+        const current = task(id);
+        if (current.status === 'cancelled') return current;
+        if (!current.cancellation_requested || !['active', 'awaiting_clarification', 'interrupted'].includes(current.status)) throw new Error('No pending cancellation for this task');
+        db.prepare('UPDATE tasks SET cancellation_requested = 0 WHERE id = ?').run(id);
+        record(id, 'cancelled');
+        return task(id);
+      });
+    },
     resume(id) {
       confirmed('coordinator');
       return transaction(() => {
         const current = task(id);
-        if (current.status !== 'interrupted') throw new Error(`Task is ${current.status}, not interrupted`);
+        if (current.status !== 'interrupted' || current.cancellation_requested) throw new Error(`Task is ${current.status}${current.cancellation_requested ? ' with cancellation requested' : ''}, not resumable`);
         record(id, 'queued');
         return task(id);
       });
@@ -132,7 +193,11 @@ function registerTools(store) {
   register('submit_task', 'Queue a task; reuse request_id to retry safely.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions));
   register('receive_task', 'Claim the oldest queued task if no task is active.', z.object({}), () => store.receive());
   register('complete_task', 'Submit a structured report for the active task.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
-  register('get_task', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.get(task_id));
+  register('get_task', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => store.get(task_id, agent));
+  register('request_clarification', 'Ask the coordinator about the active task.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.clarify(task_id, message));
+  register('reply_clarification', 'Answer the worker and return the task to active work.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.reply(task_id, message));
+  register('request_cancellation', 'Cancel queued work or request cancellation of claimed work.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.cancel(task_id));
+  register('acknowledge_cancellation', 'Confirm that the worker stopped after a cancellation request.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.acknowledgeCancellation(task_id));
   register('resume_task', 'Requeue an interrupted task explicitly.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.resume(task_id));
   return server;
 }

@@ -6,12 +6,14 @@ Node.js 22 or newer and Git are required. Choose a Git worktree and put the task
 
 ```sh
 npm ci
+export BRIDGE_COORDINATOR_TOKEN="$(openssl rand -hex 32)"
+export BRIDGE_WORKER_TOKEN="$(openssl rand -hex 32)"
 npm start -- --project /absolute/path/to/project --db /absolute/path/to/tasks.sqlite --port 3999
 ```
 
-The bridge prints its URL and stays in the foreground. Stop it with Ctrl-C. Both clients use `http://127.0.0.1:3999/mcp` as a Streamable HTTP MCP server. For Codex CLI, `codex mcp add freebuff-connect --url http://127.0.0.1:3999/mcp` adds the connection for future sessions. A running desktop chat may need a new session before newly configured tools appear. Remove the CLI entry with `codex mcp remove freebuff-connect` when finished.
+The bridge prints its URL and stays in the foreground. Stop it with Ctrl-C. Both clients use `http://127.0.0.1:3999/mcp` as a Streamable HTTP MCP server. Configure Codex to send `Authorization: Bearer <BRIDGE_COORDINATOR_TOKEN>` and Freebuff to send `Authorization: Bearer <BRIDGE_WORKER_TOKEN>` on every request. A client without its role credential cannot connect. Reuse the same credentials after a bridge restart. A running desktop chat may need a new session before newly configured tools appear.
 
-For Freebuff CLI, place this in the project's `.agents/mcp.json` and launch `freebuff --cwd /absolute/path/to/project --trust-agents`:
+For Freebuff CLI, configure its MCP connection with the worker authorization header and launch `freebuff --cwd /absolute/path/to/project --trust-agents`. The earlier pilot used this unauthenticated configuration, which no longer connects to the bridge:
 
 ```json
 {"mcpServers":{"freebuff-connect":{"type":"http","url":"http://127.0.0.1:3999/mcp"}}}
@@ -29,7 +31,7 @@ Worker instruction for the active Freebuff turn:
 
 > Confirm the canonical project path with `confirm_project` as `worker`. Call `receive_task` at short intervals for at most ten minutes. If it returns null, keep waiting within this turn. On a review, read every path in `review_input.changes` and surrounding code as needed. Do not execute project commands or edit files. Submit `complete_task` with `summary`, file-located `findings`, `checks`, `unverified`, and `reviewed_files` containing every path in the claim snapshot. Check for clarification or cancellation through the task tools. End the waiting turn at the deadline.
 
-`receive_task` is an immediate, bounded call; it does not hold a connection open. A queued task cannot wake an idle Freebuff turn. Start a new waiting turn explicitly if the previous one has ended. The bridge records changed paths and hashes on claim, then compares them at completion. `changed_during_review` detects differences between those two observations; a transient change that is reverted between them is not detected. The bridge verifies the worker's file list, but cannot prove each file was actually read or prevent host-level edits or command execution.
+`receive_task` is an immediate, bounded call; it does not hold a connection open. A queued task cannot wake an idle Freebuff turn. Start a new waiting turn explicitly if the previous one has ended. A repeated receive returns the current active assignment, so the worker can recover from a lost response. The bridge records changed paths, index entries, and hashes on claim, then compares them at completion. `changed_during_review` detects differences between those two observations; a transient change that is reverted between them is not detected. The bridge verifies the worker's file list, but cannot prove each file was actually read or prevent host-level edits or command execution.
 
 ## Evidence from 2026-12-12
 

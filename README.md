@@ -12,14 +12,16 @@ Node.js 22 or newer is required for its built-in SQLite module.
 
 ```sh
 npm ci
+export BRIDGE_COORDINATOR_TOKEN="$(openssl rand -hex 32)"
+export BRIDGE_WORKER_TOKEN="$(openssl rand -hex 32)"
 npm start -- --project /absolute/path/to/project --db /absolute/path/to/tasks.sqlite --port 3999
 ```
 
-The service binds only to `127.0.0.1`. Connect both MCP clients to `http://127.0.0.1:3999/mcp` using Streamable HTTP. Start and stop it manually. Keep the database outside the reviewed project if you want its working tree to remain unchanged.
+The service binds only to `127.0.0.1`. Connect both MCP clients to `http://127.0.0.1:3999/mcp` using Streamable HTTP. Configure each client to send `Authorization: Bearer <token>` on every MCP request, with its own role's token. Keep these tokens private and reuse them when restarting the bridge. Start and stop it manually. Keep the database outside the reviewed project if you want its working tree to remain unchanged.
 
-Each client first calls `confirm_project` with the same canonical `project_path` and its `agent` role (`coordinator` or `worker`). The coordinator calls `submit_task` with a stable `request_id`, title, and instructions. Repeating the same request returns the original task; changing its content with the same ID returns an error. The worker calls `receive_task` to claim the oldest queued assignment, then `complete_task` with a report containing `summary`, `findings`, `checks`, and `unverified`.
+Each client first calls `confirm_project` with the same canonical `project_path` and its credential's `agent` role (`coordinator` or `worker`). The coordinator calls `submit_task` with a stable `request_id`, title, and instructions. Repeating the same request returns the original task; changing its content with the same ID returns an error. The worker calls `receive_task` to claim the oldest queued assignment, then `complete_task` with a report containing `summary`, `findings`, `checks`, and `unverified`. If a receive response is lost, repeating `receive_task` returns the active assignment.
 
-For a read-only review, use `submit_review`. The selected project must be a Git worktree. When the worker claims it, the bridge uses read-only Git status and file hashing to record tracked changes and all untracked files. `receive_task` returns `review_input` with paths, status codes, content hashes, and a fingerprint. The worker reads every listed file and sends `reviewed_files` alongside the normal report fields. The bridge rejects a report that omits a listed file and adds `reviewed_input` to the saved result, including `changed_during_review` and a completion fingerprint. Ignored files are outside the review input. Keep the SQLite database outside the project.
+For a read-only review, use `submit_review`. The selected project must be a Git worktree. When the worker claims it, the bridge uses read-only Git status, index entries, and file hashing to record tracked changes and all untracked files. `receive_task` returns `review_input` with paths, status codes, content hashes, index entries, and a fingerprint. The worker reads every listed file and sends `reviewed_files` alongside the normal report fields. The bridge rejects a report that omits a listed file and adds `reviewed_input` to the saved result, including `changed_during_review` and a completion fingerprint. Ignored files are outside the review input. Keep the SQLite database outside the project.
 
 During work, the worker can call `request_clarification` with `task_id` and `message`; the task becomes `awaiting_clarification`. The coordinator answers with `reply_clarification`, returning it to `active`. Either participant can inspect status, messages, history, and result using `get_task` (`agent: "worker"` for the worker; omitted for the coordinator).
 

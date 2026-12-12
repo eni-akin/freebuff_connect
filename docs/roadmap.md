@@ -1,0 +1,54 @@
+# Implementation roadmap
+
+## 1. Confirm the specification and test boundary
+
+Completed during planning. The user confirmed public MCP tool tests plus live Codex and Freebuff acceptance runs. The [tracked specification](https://github.com/eni-akin/freebuff_connect/issues/1) carries the `ready-for-agent` label.
+
+The next implementation task is milestone 2 below.
+
+## 2. Define contracts and establish the bridge
+
+Choose the implementation language and supported MCP SDK. Define task identifiers, tool inputs and outputs, lifecycle transitions, retry semantics, assignment ownership, and restart behavior. Start the local HTTP service and verify that each installed client can discover and invoke a minimal tool.
+
+Exit condition — both clients demonstrably reach the same bridge service.
+
+## 3. Implement persistent task exchange
+
+Add project-bound sessions, SQLite persistence, ordered assignment delivery, structured reports, status inspection, and bounded receives. Verify queue order, report correlation, retries, and assignment acquisition through the public MCP boundary.
+
+Exit condition — an assignment and result complete through the bridge with durable history.
+
+## 4. Implement clarification and recovery
+
+Add clarification exchanges, queued cancellation, acknowledged running cancellation, interrupted-state recovery, and explicit resume. Verify behavior across service restarts.
+
+Exit condition — interruptions and control requests have observable, consistent outcomes.
+
+## 5. Run the live review pilot
+
+Use a disposable project with known review findings and record evidence for each acceptance check.
+
+- [ ] Request from this Codex chat reaches Freebuff and its full report returns.
+- [ ] Both agents confirm the selected project.
+- [ ] Review covers uncommitted changes and new files without modifying project files.
+- [ ] Report identifies reviewed changes and flags detected changes during review.
+- [ ] Two queued tasks finish in order with correctly matched reports.
+- [ ] Clarification reaches the coordinator and its answer reaches the worker.
+- [ ] Queued cancellation and acknowledged running cancellation work.
+- [ ] Restart preserves history and interrupted work requires explicit resume.
+- [ ] Freebuff receives a second assignment after waiting between tasks.
+- [ ] Up-to-ten-minute waiting behavior and actual client timeouts are documented.
+
+Exit condition — all acceptance checks pass, with failures investigated and retested. Record the actual startup commands, client configuration, waiting instruction, and stop procedure.
+
+## 6. Review the pilot and confirm A2A design
+
+Present evidence and remaining limitations to the user. Confirm the A2A protocol version, interface, capability description, and mapping to the established task lifecycle.
+
+Exit condition — the user confirms the detailed A2A design.
+
+## 7. Implement and validate the A2A extension
+
+Expose an Agent Card and A2A task interface over the existing queue and history. Verify discovery, submission, status updates, and result retrieval from an A2A client while Freebuff continues receiving work through MCP.
+
+Exit condition — an A2A-submitted review completes through the validated worker workflow.

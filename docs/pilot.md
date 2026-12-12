@@ -85,6 +85,8 @@ Worker instruction for the active Freebuff turn:
 
 ## Evidence from 2026-12-12
 
+The subsequent [worker permissions investigation](worker-permissions.md) tested an enforced tool allowlist on the installed CLI. The restricted root was selected, but Freebuff rejected it before inference; command/edit denial and worker MCP success remain unverified. Do not treat the prompt-only worker instruction above as an enforced permissions boundary.
+
 The disposable project was `/private/tmp/freebuff-live-pxAHDh/project` and the bridge used port 39877. `math.js` was modified from addition to subtraction; `new.js` was untracked. The task database was outside the project. `.agents/mcp.json` was excluded through `.git/info/exclude`.
 
 | Check | Observed result |

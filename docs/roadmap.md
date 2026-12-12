@@ -34,8 +34,8 @@ Use a disposable project with known review findings and record evidence for each
 - [ ] Report identifies reviewed changes and flags detected changes during review.
 - [ ] Two queued tasks finish in order with correctly matched reports.
 - [x] Clarification reaches the coordinator and its answer reaches the worker through authenticated MCP clients.
-- [ ] Queued cancellation and acknowledged running cancellation work.
-- [ ] Restart preserves history and interrupted work requires explicit resume.
+- [x] Queued cancellation and acknowledged running cancellation work through installed clients.
+- [x] Restart preserves task state/history and interrupted work requires explicit resume; installed Freebuff reclaimed and completed the resumed review.
 - [x] Freebuff receives a second assignment after waiting between tasks in a manually started waiting turn.
 - [x] Up-to-ten-minute waiting behavior and observed client timeouts are documented; the maximum MCP deadline remains unmeasured.
 

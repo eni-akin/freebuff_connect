@@ -2,24 +2,74 @@
 
 ## Runbook
 
-Node.js 22 or newer and Git are required. Choose a Git worktree and put the task database outside it:
+Node.js 22 or newer and Git are required. Choose a Git worktree and put the task database outside it. From this repository, install dependencies with `npm ci`.
+
+Create the credentials once in a private file outside every checkout (do not repeat this step on restart):
 
 ```sh
-npm ci
-export BRIDGE_COORDINATOR_TOKEN="$(openssl rand -hex 32)"
-export BRIDGE_WORKER_TOKEN="$(openssl rand -hex 32)"
+(umask 077
+ mkdir -p "$HOME/.config/freebuff-connect"
+ test -e "$HOME/.config/freebuff-connect/tokens.env" || {
+   printf 'export BRIDGE_COORDINATOR_TOKEN=%s\n' "$(openssl rand -hex 32)"
+   printf 'export BRIDGE_WORKER_TOKEN=%s\n' "$(openssl rand -hex 32)"
+ } > "$HOME/.config/freebuff-connect/tokens.env")
+```
+
+In the terminal that starts the bridge, load those credentials and run:
+
+```sh
+source "$HOME/.config/freebuff-connect/tokens.env"
 npm start -- --project /absolute/path/to/project --db /absolute/path/to/tasks.sqlite --port 3999
 ```
 
-The bridge prints its URL and stays in the foreground. Stop it with Ctrl-C. Both clients use `http://127.0.0.1:3999/mcp` as a Streamable HTTP MCP server. Configure Codex to send `Authorization: Bearer <BRIDGE_COORDINATOR_TOKEN>` and Freebuff to send `Authorization: Bearer <BRIDGE_WORKER_TOKEN>` on every request. A client without its role credential cannot connect. Reuse the same credentials after a bridge restart. A running desktop chat may need a new session before newly configured tools appear.
+The bridge prints its URL and stays in the foreground. Stop it with Ctrl-C. Reuse the credentials and database after restart. Both clients connect to `http://127.0.0.1:3999/mcp` using Streamable HTTP; an absent or incorrect role credential is rejected.
 
-For Freebuff CLI, configure its MCP connection with the worker authorization header and launch `freebuff --cwd /absolute/path/to/project --trust-agents`. The earlier pilot used this unauthenticated configuration, which no longer connects to the bridge:
+### Codex desktop coordinator
 
-```json
-{"mcpServers":{"freebuff-connect":{"type":"http","url":"http://127.0.0.1:3999/mcp"}}}
+Merge this table into the user-level `~/.codex/config.toml` (do not replace existing configuration):
+
+```toml
+[mcp_servers.freebuff-connect]
+url = "http://127.0.0.1:3999/mcp"
+bearer_token_env_var = "BRIDGE_COORDINATOR_TOKEN"
 ```
 
-Keep `.agents/mcp.json` outside the review input or exclude it from Git status if it is temporary pilot configuration. Freebuff's [MCP documentation](https://docs.freebuff.page/mcp-servers/) describes the project trust and config behavior.
+`bearer_token_env_var` names the raw token variable; Codex supplies the `Bearer` prefix. A terminal `export` does not update an already running GUI app. On macOS, load the same private file in a terminal and provide the variable to subsequently launched GUI processes:
+
+```sh
+source "$HOME/.config/freebuff-connect/tokens.env"
+launchctl setenv BRIDGE_COORDINATOR_TOKEN "$BRIDGE_COORDINATOR_TOKEN"
+```
+
+Fully quit and reopen the desktop app after this step. `launchctl` environment values last only for the login session; repeat the step after logging in again. Keep the bridge running, inspect the app's MCP server status, and call `confirm_project` to verify connection. The [official MCP instructions](https://developers.openai.com/codex/mcp/) describe shared configuration and the desktop Restart action; the [configuration reference](https://developers.openai.com/codex/config-reference/) documents the token field. Restarting the MCP connection can reload configuration, but cannot inject a newly exported variable into an existing app process. Discovery in this originating desktop chat still needs a live check; do not assume a file edit hot-loads tools into its active turn.
+
+To remove the GUI token from the login environment after stopping the pilot, run `launchctl unsetenv BRIDGE_COORDINATOR_TOKEN`, then fully quit the app. The private file remains available for the next manual start.
+
+### Freebuff CLI worker
+
+Merge this entry into `~/.agents/mcp.json` (preserve any other servers):
+
+```json
+{
+  "mcpServers": {
+    "freebuff-connect": {
+      "type": "http",
+      "url": "http://127.0.0.1:3999/mcp",
+      "headers": { "Authorization": "$BRIDGE_WORKER_AUTHORIZATION" }
+    }
+  }
+}
+```
+
+Start Freebuff from a terminal with the worker credential loaded:
+
+```sh
+source "$HOME/.config/freebuff-connect/tokens.env"
+export BRIDGE_WORKER_AUTHORIZATION="Bearer $BRIDGE_WORKER_TOKEN"
+freebuff --cwd /absolute/path/to/project --trust-agents
+```
+
+The JSON references the entire authorization header value, including `Bearer`. Never put a token in the JSON or repository. Home-level config avoids changing review input; it also overrides same-name project entries. Review the project's `.agents` files before using `--trust-agents`. Freebuff's [MCP documentation](https://docs.freebuff.page/mcp-servers/), [remote config schema](https://github.com/CodebuffAI/freebuff/blob/main/common/src/types/mcp.ts), and [HTTP client](https://github.com/CodebuffAI/freebuff/blob/main/common/src/mcp/client.ts) confirm `type`, `url`, `headers`, and environment substitution. These configuration fields were checked against the official documentation/source on 2026-12-12; the desktop connection itself remains a pilot acceptance check.
 
 Coordinator sequence:
 
@@ -45,9 +95,11 @@ The disposable project was `/private/tmp/freebuff-live-pxAHDh/project` and the b
 | Input and project preservation | Both reports recorded the modified and untracked files; `changed_during_review` was false. After the run, Git status remained `M math.js` and `?? new.js`, and both file SHA-256 values matched the claim snapshots. |
 | Installed Codex CLI retrieval | A separate Codex 0.159.0 CLI session called `get_task` and presented the second report's finding, file list, and change flag. This was not the originating desktop chat. |
 | Live clarification | Installed Freebuff 0.2.39 requested clarification through the bridge; an authenticated coordinator MCP client replied, and Freebuff received the answer and completed the review. |
+| Live queued cancellation | Codex CLI changed task `7efe4479` from queued to cancelled during the post-fix run on commit `22bdfd7`. |
+| Live restart and resume | Freebuff moved task `034cc8ab` from active to awaiting clarification. Restart marked it interrupted; Codex CLI explicitly requeued it with `resume_task`, and Freebuff reclaimed it and completed the review of both files. |
 | Live running cancellation | The coordinator requested cancellation while Freebuff held an active task; Freebuff acknowledged the cancellation through the bridge. |
 | Approval behavior | A read-only Codex CLI run with approval policy `never` blocked `get_task` as requiring approval. A separate disposable run with approvals bypassed succeeded. Desktop approval and live tool reload remain unverified. |
 | Worker command restriction | In the first waiting turn, Freebuff ran read-only `git status` and `git log` despite the instruction not to execute project commands. The second turn did not run project commands. In later runs it also ran `git show :math.js` during review and shell `sleep`/`date` while waiting; one shell `sleep` hit a 40-second timeout. The bridge cannot enforce host permissions. |
 | Call deadlines | The later empty-queue wait lasted 599 seconds with 21 null `receive_task` results and no MCP timeout. One shell `sleep` timed out at 40 seconds; that was not an MCP call. The maximum Freebuff MCP deadline remains unmeasured. |
 
-Public MCP boundary tests cover queue order, retry conflict, competing receives, clarification, queued and running cancellation, restart interruption, explicit resume, reviewed input, change detection, and report completeness. Clarification and running cancellation were also exercised with installed Freebuff and an authenticated coordinator MCP client; queued cancellation and restart were not exercised with installed clients. The disposable project remained unchanged in the later runs. The desktop chat to terminal to same chat path remains unverified because this chat did not load the new MCP connection. Autonomous wake-up after a worker turn ends also remains unverified.
+Public MCP boundary tests cover queue order, retry conflict, competing receives, clarification, queued and running cancellation, restart interruption, explicit resume, reviewed input, change detection, and report completeness. Clarification and running cancellation were also exercised with installed Freebuff and an authenticated coordinator MCP client. The post-fix run on `22bdfd7` additionally exercised queued cancellation and restart/resume with Freebuff 0.2.39 and Codex CLI 0.159.0, as recorded above. The disposable project remained unchanged in the later runs. The desktop chat to terminal to same chat path remains unverified because this chat did not load the new MCP connection. Autonomous wake-up after a worker turn ends also remains unverified.

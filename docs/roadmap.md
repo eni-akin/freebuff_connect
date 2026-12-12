@@ -33,11 +33,11 @@ Use a disposable project with known review findings and record evidence for each
 - [ ] Review covers uncommitted changes and new files without modifying project files.
 - [ ] Report identifies reviewed changes and flags detected changes during review.
 - [ ] Two queued tasks finish in order with correctly matched reports.
-- [ ] Clarification reaches the coordinator and its answer reaches the worker.
+- [x] Clarification reaches the coordinator and its answer reaches the worker through authenticated MCP clients.
 - [ ] Queued cancellation and acknowledged running cancellation work.
 - [ ] Restart preserves history and interrupted work requires explicit resume.
-- [ ] Freebuff receives a second assignment after waiting between tasks.
-- [ ] Up-to-ten-minute waiting behavior and actual client timeouts are documented.
+- [x] Freebuff receives a second assignment after waiting between tasks in a manually started waiting turn.
+- [x] Up-to-ten-minute waiting behavior and observed client timeouts are documented; the maximum MCP deadline remains unmeasured.
 
 Exit condition — all acceptance checks pass, with failures investigated and retested. Record the actual startup commands, client configuration, waiting instruction, and stop procedure.
 

@@ -19,11 +19,15 @@ The service binds only to `127.0.0.1`. Connect both MCP clients to `http://127.0
 
 Each client first calls `confirm_project` with the same canonical `project_path` and its `agent` role (`coordinator` or `worker`). The coordinator calls `submit_task` with a stable `request_id`, title, and instructions. Repeating the same request returns the original task; changing its content with the same ID returns an error. The worker calls `receive_task` to claim the oldest queued assignment, then `complete_task` with a report containing `summary`, `findings`, `checks`, and `unverified`.
 
+For a read-only review, use `submit_review`. The selected project must be a Git worktree. When the worker claims it, the bridge uses read-only Git status and file hashing to record tracked changes and all untracked files. `receive_task` returns `review_input` with paths, status codes, content hashes, and a fingerprint. The worker reads every listed file and sends `reviewed_files` alongside the normal report fields. The bridge rejects a report that omits a listed file and adds `reviewed_input` to the saved result, including `changed_during_review` and a completion fingerprint. Ignored files are outside the review input. Keep the SQLite database outside the project.
+
 During work, the worker can call `request_clarification` with `task_id` and `message`; the task becomes `awaiting_clarification`. The coordinator answers with `reply_clarification`, returning it to `active`. Either participant can inspect status, messages, history, and result using `get_task` (`agent: "worker"` for the worker; omitted for the coordinator).
 
 The coordinator can call `request_cancellation`. A queued task becomes `cancelled` immediately and cannot be claimed. For claimed work, `cancellation_requested` becomes true while the task retains its current status; the worker calls `acknowledge_cancellation` after stopping, which marks it `cancelled`. A restart marks active or clarification-waiting work `interrupted`; the coordinator must call `resume_task` to requeue it. Pending cancellation survives restart and must be acknowledged instead of resumed.
 
 Run the public MCP boundary tests with `npm test`.
+
+See the [pilot runbook and observed evidence](docs/pilot.md) for client setup, waiting instructions, and limitations.
 
 ## Intended workflow
 

@@ -2,17 +2,48 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { realpath } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
+import path from 'node:path';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { toNodeHandler, localhostHostValidation, localhostOriginValidation } from '@modelcontextprotocol/node';
 import * as z from 'zod/v4';
 
 const reportSchema = z.object({
   summary: z.string().min(1),
-  findings: z.array(z.object({ file: z.string(), line: z.number().int().positive().optional(), message: z.string() })),
-  checks: z.array(z.string()),
-  unverified: z.array(z.string()),
+  findings: z.array(z.object({ file: z.string().min(1), line: z.number().int().positive().optional(), message: z.string().min(1) })),
+  checks: z.array(z.string().min(1)),
+  unverified: z.array(z.string().min(1)),
+  reviewed_files: z.array(z.string().min(1)).optional(),
 });
+
+function reviewSnapshot(project) {
+  const raw = execFileSync('git', ['-C', project, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
+    encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
+  const parts = raw.split('\0');
+  const changes = [];
+  for (let i = 0; i < parts.length && parts[i]; i++) {
+    const record = parts[i];
+    const status = record.slice(0, 2);
+    const relativePath = record.slice(3);
+    const originalPath = /[RC]/.test(status) ? parts[++i] : undefined;
+    const absolutePath = path.resolve(project, relativePath);
+    if (!absolutePath.startsWith(project + path.sep)) throw new Error(`Invalid Git path: ${relativePath}`);
+    let sha256 = null;
+    try {
+      const stat = lstatSync(absolutePath);
+      const content = stat.isSymbolicLink() ? Buffer.from(readlinkSync(absolutePath)) : readFileSync(absolutePath);
+      sha256 = createHash('sha256').update(content).digest('hex');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    changes.push({ status, path: relativePath, ...(originalPath ? { original_path: originalPath } : {}), sha256 });
+  }
+  changes.sort((a, b) => a.path.localeCompare(b.path));
+  return { changes, fingerprint: createHash('sha256').update(JSON.stringify(changes)).digest('hex') };
+}
 
 function createStore(db, project) {
   db.exec(`PRAGMA journal_mode = WAL;
@@ -23,6 +54,8 @@ function createStore(db, project) {
       request_id TEXT NOT NULL UNIQUE,
       title TEXT NOT NULL,
       instructions TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'task',
+      review_input_json TEXT,
       status TEXT NOT NULL,
       cancellation_requested INTEGER NOT NULL DEFAULT 0,
       result_json TEXT,
@@ -44,6 +77,12 @@ function createStore(db, project) {
     );`);
   if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'cancellation_requested')) {
     db.exec('ALTER TABLE tasks ADD COLUMN cancellation_requested INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'kind')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'task'");
+  }
+  if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'review_input_json')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN review_input_json TEXT');
   }
   const bound = db.prepare("SELECT value FROM metadata WHERE key = 'project'").get();
   if (bound && bound.value !== project) throw new Error(`Database is bound to ${bound.value}`);
@@ -69,6 +108,7 @@ function createStore(db, project) {
     return {
       id: row.id, request_id: row.request_id, title: row.title,
       instructions: row.instructions, status: row.status,
+      kind: row.kind, review_input: row.review_input_json ? JSON.parse(row.review_input_json) : null,
       cancellation_requested: Boolean(row.cancellation_requested),
       result: row.result_json ? JSON.parse(row.result_json) : null,
       history: db.prepare('SELECT status, at FROM task_events WHERE task_id = ? ORDER BY id').all(id),
@@ -82,17 +122,17 @@ function createStore(db, project) {
       db.prepare('INSERT INTO confirmations(agent, confirmed_at) VALUES (?, ?) ON CONFLICT(agent) DO UPDATE SET confirmed_at = excluded.confirmed_at').run(agent, now());
       return { project_path: project, confirmed: true };
     },
-    submit(requestId, title, instructions) {
+    submit(requestId, title, instructions, kind = 'task') {
       confirmed('coordinator');
       return transaction(() => {
         const existing = db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(requestId);
         if (existing) {
-          if (existing.title !== title || existing.instructions !== instructions) throw new Error('Request ID already used for different task content');
+          if (existing.title !== title || existing.instructions !== instructions || existing.kind !== kind) throw new Error('Request ID already used for different task content');
           return task(existing.id);
         }
         const id = randomUUID();
         const at = now();
-        db.prepare('INSERT INTO tasks(id, request_id, title, instructions, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, requestId, title, instructions, 'queued', at, at);
+        db.prepare('INSERT INTO tasks(id, request_id, title, instructions, kind, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, requestId, title, instructions, kind, 'queued', at, at);
         db.prepare('INSERT INTO task_events(task_id, status, at) VALUES (?, ?, ?)').run(id, 'queued', at);
         return task(id);
       });
@@ -103,6 +143,11 @@ function createStore(db, project) {
         if (db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification') LIMIT 1").get()) return null;
         const next = db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
         if (!next) return null;
+        const current = task(next.id);
+        if (current.kind === 'review') {
+          const snapshot = { ...reviewSnapshot(project), captured_at: now() };
+          db.prepare('UPDATE tasks SET review_input_json = ? WHERE id = ?').run(JSON.stringify(snapshot), next.id);
+        }
         record(next.id, 'active');
         return task(next.id);
       });
@@ -111,8 +156,24 @@ function createStore(db, project) {
       confirmed('worker');
       return transaction(() => {
         const current = task(id);
-        if (current.status === 'completed' && JSON.stringify(current.result) === JSON.stringify(result)) return current;
+        if (current.status === 'completed') {
+          const saved = { ...current.result };
+          delete saved.reviewed_input;
+          if (JSON.stringify(saved) === JSON.stringify(result)) return current;
+        }
         if (current.status !== 'active' || current.cancellation_requested) throw new Error(`Task is ${current.status}${current.cancellation_requested ? ' with cancellation requested' : ''}, not completable`);
+        if (current.kind === 'review') {
+          const expected = current.review_input.changes.map(change => change.path);
+          const reviewed = new Set(result.reviewed_files ?? []);
+          const missing = expected.filter(file => !reviewed.has(file));
+          if (missing.length) throw new Error(`Review must account for changed files: ${missing.join(', ')}`);
+          const completion = reviewSnapshot(project);
+          result = { ...result, reviewed_input: {
+            ...current.review_input,
+            completion_fingerprint: completion.fingerprint,
+            changed_during_review: completion.fingerprint !== current.review_input.fingerprint,
+          } };
+        }
         db.prepare('UPDATE tasks SET result_json = ? WHERE id = ?').run(JSON.stringify(result), id);
         record(id, 'completed');
         return task(id);
@@ -191,8 +252,9 @@ function registerTools(store) {
   });
   register('confirm_project', 'Confirm the selected project path before exchanging work.', z.object({ agent: z.enum(['coordinator', 'worker']), project_path: z.string() }), ({ agent, project_path }) => store.confirm(agent, project_path));
   register('submit_task', 'Queue a task; reuse request_id to retry safely.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions));
+  register('submit_review', 'Queue a read-only Git worktree review. The worker must inspect every changed file, run no project commands, and make no edits. The bridge records changed files when claimed and checks them again on completion.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions, 'review'));
   register('receive_task', 'Claim the oldest queued task if no task is active.', z.object({}), () => store.receive());
-  register('complete_task', 'Submit a structured report for the active task.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
+  register('complete_task', 'Submit a structured report for the active task. For reviews, include reviewed_files for every path in review_input; the bridge adds the initial snapshot and change-during-review flag.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
   register('get_task', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => store.get(task_id, agent));
   register('request_clarification', 'Ask the coordinator about the active task.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.clarify(task_id, message));
   register('reply_clarification', 'Answer the worker and return the task to active work.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.reply(task_id, message));

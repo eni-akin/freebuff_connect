@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,7 +9,8 @@ import { startBridge } from '../src/server.js';
 
 async function fixture(t) {
   const dir = await mkdtemp(path.join(tmpdir(), 'freebuff-bridge-'));
-  const project = await realpath(dir);
+  await mkdir(path.join(dir, 'project'));
+  const project = await realpath(path.join(dir, 'project'));
   const db = path.join(dir, 'tasks.sqlite');
   let bridge;
   const clients = [];
@@ -178,4 +180,55 @@ test('pending cancellation survives restart and interrupted work cannot resume u
   assert.equal(await call(worker, 'receive_task', {}), null);
   assert.match(await error(coordinator, 'resume_task', { task_id: task.id }), /not resumable/);
   assert.equal((await call(worker, 'acknowledge_cancellation', { task_id: task.id })).status, 'cancelled');
+});
+
+test('review report identifies tracked and new input and flags changes during review', async (t) => {
+  const f = await fixture(t);
+  execFileSync('git', ['init', '-q', f.project]);
+  execFileSync('git', ['-C', f.project, 'config', 'user.name', 'Bridge Test']);
+  execFileSync('git', ['-C', f.project, 'config', 'user.email', 'bridge@example.test']);
+  await writeFile(path.join(f.project, 'tracked.txt'), 'original\n');
+  execFileSync('git', ['-C', f.project, 'add', 'tracked.txt']);
+  execFileSync('git', ['-C', f.project, 'commit', '-qm', 'initial']);
+  await writeFile(path.join(f.project, 'tracked.txt'), 'changed\n');
+  await writeFile(path.join(f.project, 'new.txt'), 'new\n');
+  await f.start();
+  const coordinator = await f.connect();
+  const worker = await f.connect();
+  await call(coordinator, 'confirm_project', { agent: 'coordinator', project_path: f.project });
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const submitted = await call(coordinator, 'submit_review', { request_id: 'review-input', title: 'Review changes', instructions: 'Inspect all changes' });
+  const claimed = await call(worker, 'receive_task', {});
+  assert.equal(claimed.id, submitted.id);
+  assert.deepEqual(claimed.review_input.changes.map(({ path }) => path), ['new.txt', 'tracked.txt']);
+  assert.ok(claimed.review_input.fingerprint);
+  assert.equal(await readFile(path.join(f.project, 'tracked.txt'), 'utf8'), 'changed\n');
+  assert.equal(await readFile(path.join(f.project, 'new.txt'), 'utf8'), 'new\n');
+  await writeFile(path.join(f.project, 'new.txt'), 'changed during review\n');
+  const completed = await call(worker, 'complete_task', { task_id: claimed.id, result: {
+    summary: 'One tracked change and one new file reviewed',
+    findings: [{ file: 'tracked.txt', line: 1, message: 'Example finding' }],
+    checks: ['Read both files'], unverified: [], reviewed_files: ['new.txt', 'tracked.txt'],
+  } });
+  assert.equal(completed.result.reviewed_input.changed_during_review, true);
+  assert.deepEqual(completed.result.reviewed_input.changes.map(({ path }) => path), ['new.txt', 'tracked.txt']);
+  assert.equal((await call(coordinator, 'get_task', { task_id: claimed.id })).result.reviewed_input.changed_during_review, true);
+  assert.equal(await readFile(path.join(f.project, 'tracked.txt'), 'utf8'), 'changed\n');
+  assert.equal(await readFile(path.join(f.project, 'new.txt'), 'utf8'), 'changed during review\n');
+});
+
+test('review completion requires every changed file to be accounted for', async (t) => {
+  const f = await fixture(t);
+  execFileSync('git', ['init', '-q', f.project]);
+  await writeFile(path.join(f.project, 'new.txt'), 'review me\n');
+  await f.start();
+  const coordinator = await f.connect();
+  const worker = await f.connect();
+  await call(coordinator, 'confirm_project', { agent: 'coordinator', project_path: f.project });
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  await call(coordinator, 'submit_review', { request_id: 'missing-file', title: 'Review', instructions: 'Inspect changes' });
+  const claimed = await call(worker, 'receive_task', {});
+  assert.match(await error(worker, 'complete_task', { task_id: claimed.id, result: {
+    summary: 'Incomplete', findings: [], checks: [], unverified: [], reviewed_files: [],
+  } }), /new.txt/);
 });

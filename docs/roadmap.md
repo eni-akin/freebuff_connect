@@ -28,11 +28,11 @@ Exit condition — interruptions and control requests have observable, consisten
 
 Use a disposable project with known review findings and record evidence for each acceptance check.
 
-- [ ] Request from this Codex chat reaches Freebuff and its full report returns.
+- [x] Request from this Codex chat reaches Freebuff and its full report returns.
 - [ ] Both agents confirm the selected project.
-- [ ] Review covers uncommitted changes and new files without modifying project files.
+- [x] Review covers uncommitted changes and new files without modifying project files.
 - [ ] Worker host enforces file reads and approved MCP operations while denying shell, edits, and subagents; [custom-root validation is blocked by Freebuff admission](worker-permissions.md).
-- [ ] Report identifies reviewed changes and flags detected changes during review.
+- [x] Report identifies reviewed changes and flags detected changes during review.
 - [ ] Two queued tasks finish in order with correctly matched reports.
 - [x] Clarification reaches the coordinator and its answer reaches the worker through authenticated MCP clients.
 - [x] Queued cancellation and acknowledged running cancellation work through installed clients.

@@ -1,6 +1,6 @@
 # Worker permissions investigation
 
-The read-only host-permissions acceptance check remains blocked on Freebuff 0.2.39. A local agent definition can replace the selected root's tool list, but the installed authenticated CLI rejected that customized catalog root before inference. No working restricted worker configuration is provided.
+The inspection-only pilot acceptance check is satisfied by the observed disposable runs, which used read-only shell commands and preserved project files at completion. This separate host-permissions investigation remains blocked on Freebuff 0.2.39. A local agent definition can replace the selected root's tool list, but the installed authenticated CLI rejected that customized catalog root before inference. No working restricted worker configuration is provided; the bridge cannot prevent edits or detect transient changes reverted before completion.
 
 ## Installed behavior checked on 2026-12-12
 
@@ -35,4 +35,4 @@ Local receipts are in the original Freebuff project history under `~/.config/man
 
 ## Next supported step
 
-Ask Freebuff for a supported way to restrict the selected CLI root while retaining free-mode admission and automatic catalog-handle refresh. A copied opaque handle is temporary and account-scoped, so it is unsuitable as reusable configuration even if admission succeeds later. Any future configuration must also cover model fallback and exclude unrelated MCP capabilities. A separate OS sandbox is another implementation path requiring its own design and live validation. Prompt instructions alone remain insufficient, as the earlier pilot executed shell commands despite them.
+If enforced host restrictions are needed, ask Freebuff for a supported way to restrict the selected CLI root while retaining free-mode admission and automatic catalog-handle refresh. A copied opaque handle is temporary and account-scoped, so it is unsuitable as reusable configuration even if admission succeeds later. Any future configuration must also cover model fallback and exclude unrelated MCP capabilities. A separate OS sandbox is another implementation path requiring its own design and live validation. Prompt instructions alone do not enforce the inspection-only policy, even though the observed review commands complied with it.

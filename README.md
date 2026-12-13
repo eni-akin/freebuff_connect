@@ -4,7 +4,32 @@ Connect Codex and a terminal-based Freebuff agent through a local MCP task bridg
 
 ## Project status
 
-Planning baseline. The workflow and test boundaries are confirmed. Implementation is the next phase. Runtime commands will be documented when they are implemented and verified.
+The local MCP task exchange and recovery tools are implemented. Client integration is tracked in the roadmap.
+
+## Run the bridge
+
+Node.js 22 or newer is required for its built-in SQLite module.
+
+```sh
+npm ci
+export BRIDGE_COORDINATOR_TOKEN="$(openssl rand -hex 32)"
+export BRIDGE_WORKER_TOKEN="$(openssl rand -hex 32)"
+npm start -- --project /absolute/path/to/project --db /absolute/path/to/tasks.sqlite --port 3999
+```
+
+The service binds only to `127.0.0.1`. Connect both MCP clients to `http://127.0.0.1:3999/mcp` using Streamable HTTP. Configure each client to send `Authorization: Bearer <token>` on every MCP request, with its own role's token. Keep these tokens private and reuse them when restarting the bridge. Start and stop it manually. Keep the database outside the reviewed project if you want its working tree to remain unchanged.
+
+Each client first calls `confirm_project` with the same canonical `project_path` and its credential's `agent` role (`coordinator` or `worker`). The coordinator calls `submit_task` with a stable `request_id`, title, and instructions. Repeating the same request returns the original task; changing its content with the same ID returns an error. The worker calls `receive_task` to claim the oldest queued assignment, then `complete_task` with a report containing `summary`, `findings`, `checks`, and `unverified`. If a receive response is lost, repeating `receive_task` returns the active assignment.
+
+For a read-only review, use `submit_review`. The selected project must be a Git worktree. When the worker claims it, the bridge uses read-only Git status, index entries, and file hashing to record tracked changes and all untracked files. `receive_task` returns `review_input` with paths, status codes, content hashes, index entries, and a fingerprint. The worker reads every listed file and sends `reviewed_files` alongside the normal report fields. Shell commands may inspect the project but must not affect the repository or edit files. The bridge rejects a report that omits a listed file and adds `reviewed_input` to the saved result, including `changed_during_review` and a completion fingerprint. This comparison detects end-state file changes, but cannot prevent edits or detect transient changes reverted before completion. Ignored files are outside the review input. Keep the SQLite database outside the project.
+
+During work, the worker can call `request_clarification` with `task_id` and `message`; the task becomes `awaiting_clarification`. The coordinator answers with `reply_clarification`, returning it to `active`. Either participant can inspect status, messages, history, and result using `get_task` (`agent: "worker"` for the worker; omitted for the coordinator).
+
+The coordinator can call `request_cancellation`. A queued task becomes `cancelled` immediately and cannot be claimed. For claimed work, `cancellation_requested` becomes true while the task retains its current status; the worker calls `acknowledge_cancellation` after stopping, which marks it `cancelled`. A restart marks active or clarification-waiting work `interrupted`; the coordinator must call `resume_task` to requeue it. Pending cancellation survives restart and must be acknowledged instead of resumed.
+
+Run the public MCP boundary tests with `npm test`.
+
+See the [pilot runbook and observed evidence](docs/pilot.md) for client setup, waiting instructions, and limitations.
 
 ## Intended workflow
 
@@ -14,7 +39,7 @@ Planning baseline. The workflow and test boundaries are confirmed. Implementatio
 4. Freebuff receives the assignment, reads the code, and returns a structured report.
 5. Codex gathers the findings and presents them in the originating chat.
 
-The bridge will use MCP over local HTTP and SQLite for persistent tasks, replies, and status history. Freebuff will process one task at a time. The first pilot permits reading files and existing test results. Editing and executing project commands require separately authorized tasks.
+The bridge uses MCP over local HTTP and SQLite for persistent tasks, results, and status history. Freebuff processes one task at a time. The first pilot permits reading files, inspecting existing test results, and running shell commands that only inspect the project. Commands that affect the repository and file edits require separately authorized tasks.
 
 ## Planning documents
 

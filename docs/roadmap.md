@@ -28,16 +28,17 @@ Exit condition — interruptions and control requests have observable, consisten
 
 Use a disposable project with known review findings and record evidence for each acceptance check.
 
-- [ ] Request from this Codex chat reaches Freebuff and its full report returns.
-- [ ] Both agents confirm the selected project.
-- [ ] Review covers uncommitted changes and new files without modifying project files.
-- [ ] Report identifies reviewed changes and flags detected changes during review.
-- [ ] Two queued tasks finish in order with correctly matched reports.
-- [ ] Clarification reaches the coordinator and its answer reaches the worker.
-- [ ] Queued cancellation and acknowledged running cancellation work.
-- [ ] Restart preserves history and interrupted work requires explicit resume.
-- [ ] Freebuff receives a second assignment after waiting between tasks.
-- [ ] Up-to-ten-minute waiting behavior and actual client timeouts are documented.
+- [x] Request from this Codex chat reaches Freebuff and its full report returns.
+- [x] Both agents confirm the selected project; the coordinator confirmed explicitly, and the worker's successful claim required its prior confirmation.
+- [x] Review covers uncommitted changes and new files without modifying project files.
+- [x] Disposable review runs used inspection-only shell commands and preserved project files at completion. The bridge detects end-state changes but cannot prevent edits or detect reverted transient changes; [host allowlist validation remains blocked](worker-permissions.md).
+- [x] Report identifies reviewed changes and flags detected changes during review.
+- [x] Two tasks queued together finished in order with distinct, correctly matched reports through the originating desktop chat and installed Freebuff.
+- [x] Clarification reaches the coordinator and its answer reaches the worker through authenticated MCP clients.
+- [x] Queued cancellation and acknowledged running cancellation work through installed clients.
+- [x] Restart preserves task state/history and interrupted work requires explicit resume; installed Freebuff reclaimed and completed the resumed review.
+- [x] Freebuff receives a second assignment after waiting between tasks in a manually started waiting turn.
+- [x] Up-to-ten-minute waiting behavior and observed client timeouts are documented; the maximum MCP deadline remains unmeasured.
 
 Exit condition — all acceptance checks pass, with failures investigated and retested. Record the actual startup commands, client configuration, waiting instruction, and stop procedure.
 

@@ -27,7 +27,7 @@ Start with read-only reviews of uncommitted changes. Validate the complete workf
 13. As a user, I want all uncommitted changes and new files covered, so that the review reflects my current work.
 14. As a worker agent, I want to read surrounding code, so that findings account for relevant context.
 15. As a user, I want the review to preserve project files, so that review does not alter my work.
-16. As a user, I want command execution and fixes to require separate authorization, so that I control actions beyond inspection.
+16. As a user, I want commands that affect the repository and fixes to require separate authorization, so that I control actions beyond inspection.
 17. As a user, I want each review to identify its input changes, so that I understand what was evaluated.
 18. As a user, I want changes detected during review flagged, so that I can judge whether findings still apply.
 19. As a worker agent, I want to request clarification, so that I can resolve ambiguity before continuing.
@@ -56,7 +56,7 @@ Start with read-only reviews of uncommitted changes. Validate the complete workf
 - Persist acknowledged writes before reporting success. Preserve interrupted work across service restarts and require explicit resumption.
 - Use short bounded receive calls during active agent turns. Trial waiting sessions last up to ten minutes. Determine actual call limits during integration testing.
 - Review all uncommitted changes, including new files, and permit surrounding-code inspection. Record the reviewed input and flag detected changes during review. Choose the change-identification mechanism during implementation.
-- Initial worker instructions permit reading files and existing test results. Project command execution and edits require separately authorized tasks. The bridge coordinates assignments while the agent host controls filesystem and execution permissions.
+- Initial worker instructions permit reading files, inspecting existing test results, and running shell commands that only inspect the project. Commands that affect the repository and file edits require separately authorized tasks. The bridge coordinates assignments and detects end-state file changes, but cannot prevent edits or detect transient changes reverted before completion.
 - Reports contain a summary, findings with file locations, checks performed, and unverified areas.
 - Start and stop the bridge explicitly. Provide operational instructions once commands have been implemented and tested.
 - After pilot acceptance and a separate design confirmation, add an A2A adapter over the same task workflow and persistent store. Publish an Agent Card and support discovery, submission, status updates, and result retrieval. Freebuff continues using MCP.
@@ -76,7 +76,7 @@ Start with read-only reviews of uncommitted changes. Validate the complete workf
 
 ## Out of Scope
 
-The MCP pilot excludes autonomous editing, project command execution, concurrent Freebuff assignments, remote hosting, unattended startup, guaranteed wake-up of an idle agent turn, and multiple projects within one session. A2A implementation follows successful MCP validation and separate design confirmation.
+The MCP pilot excludes autonomous editing, commands that affect the repository, concurrent Freebuff assignments, remote hosting, unattended startup, guaranteed wake-up of an idle agent turn, and multiple projects within one session. A2A implementation follows successful MCP validation and separate design confirmation.
 
 ## Further Notes
 

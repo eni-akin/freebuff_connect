@@ -4,7 +4,7 @@
 
 Completed during planning. The user confirmed public MCP tool tests plus live Codex and Freebuff acceptance runs. The [tracked specification](https://github.com/eni-akin/freebuff_connect/issues/1) carries the `ready-for-agent` label.
 
-The next implementation task is milestone 2 below.
+The MCP pilot through milestone 5 is complete. The next action is milestone 6 below.
 
 ## 2. Define contracts and establish the bridge
 
@@ -53,3 +53,9 @@ Exit condition — the user confirms the detailed A2A design.
 Expose an Agent Card and A2A task interface over the existing queue and history. Verify discovery, submission, status updates, and result retrieval from an A2A client while Freebuff continues receiving work through MCP.
 
 Exit condition — an A2A-submitted review completes through the validated worker workflow.
+
+## 8. Enforce repository-preserving reviews
+
+Track the [review enforcement milestone](https://github.com/eni-akin/freebuff_connect/issues/7) independently of the A2A extension. The current bridge checks project state at review completion. This later milestone will test an enforceable boundary for inspection-only commands and file reads, including commands or edits that change the project and transient changes reverted before completion.
+
+Exit condition — an installed Freebuff run on a disposable project demonstrates the stated boundary and the runbook records its guarantee.

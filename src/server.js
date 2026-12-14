@@ -18,6 +18,11 @@ const reportSchema = z.object({
   checks: z.array(z.string().min(1)),
   unverified: z.array(z.string().min(1)),
   reviewed_files: z.array(z.string().min(1)).optional(),
+  changed_files: z.array(z.string().min(1)).optional(),
+  commits: z.array(z.string().min(1)).optional(),
+  pull_requests: z.array(z.string().url()).optional(),
+  artifacts: z.array(z.string().min(1)).optional(),
+  external_actions: z.array(z.string().min(1)).optional(),
 });
 
 function reviewSnapshot(project) {
@@ -73,6 +78,7 @@ function createStore(db, project) {
       status TEXT NOT NULL,
       cancellation_requested INTEGER NOT NULL DEFAULT 0,
       result_json TEXT,
+      progress_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -97,6 +103,9 @@ function createStore(db, project) {
   }
   if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'review_input_json')) {
     db.exec('ALTER TABLE tasks ADD COLUMN review_input_json TEXT');
+  }
+  if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'progress_json')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN progress_json TEXT');
   }
   const bound = db.prepare("SELECT value FROM metadata WHERE key = 'project'").get();
   if (bound && bound.value !== project) throw new Error(`Database is bound to ${bound.value}`);
@@ -125,6 +134,7 @@ function createStore(db, project) {
       kind: row.kind, review_input: row.review_input_json ? JSON.parse(row.review_input_json) : null,
       cancellation_requested: Boolean(row.cancellation_requested),
       result: row.result_json ? JSON.parse(row.result_json) : null,
+      progress: row.progress_json ? JSON.parse(row.progress_json) : null,
       history: db.prepare('SELECT status, at FROM task_events WHERE task_id = ? ORDER BY id').all(id),
       messages: db.prepare('SELECT agent, message, at FROM task_messages WHERE task_id = ? ORDER BY id').all(id),
       created_at: row.created_at, updated_at: row.updated_at,
@@ -222,6 +232,15 @@ function createStore(db, project) {
         return task(id);
       });
     },
+    progress(id, update) {
+      confirmed('worker');
+      return transaction(() => {
+        const current = task(id);
+        if (current.status !== 'active' && current.status !== 'awaiting_clarification') throw new Error(`Task is ${current.status}, not available for progress`);
+        db.prepare('UPDATE tasks SET progress_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(update), now(), id);
+        return task(id);
+      });
+    },
     get(id, agent = 'coordinator') { confirmed(agent); return task(id); },
     clarify(id, message) {
       confirmed('worker');
@@ -304,6 +323,7 @@ function registerTools(store, roleContext, beforeReceive = async () => {}) {
   register('submit_review', 'coordinator', 'Queue a read-only Git worktree review. The worker must inspect every changed file. Shell commands may inspect the project but must not affect the repository or edit files. The bridge records changed files when claimed and checks them again on completion.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions, 'review'));
   register('receive_task', 'worker', 'Claim or recover a specific task using task_id. Manual startup requires the task ID selected by the user. Older standalone bridges also support claiming the oldest queued task.', z.object({ task_id: z.string().uuid().optional() }), async ({ task_id }) => { await beforeReceive(task_id); return store.receive(task_id); });
   register('complete_task', 'worker', 'Submit a structured report for the active task. For reviews, include reviewed_files for every path in review_input; the bridge adds the initial snapshot and change-during-review flag.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
+  register('report_progress', 'worker', 'Save the current task progress, including completed external actions and partial work, for recovery or cancellation.', z.object({ task_id: z.string().uuid(), summary: z.string().min(1), completed_actions: z.array(z.string().min(1)), remaining: z.array(z.string().min(1)) }), ({ task_id, ...update }) => store.progress(task_id, update));
   register('get_task', 'either', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => {
     if (agent && agent !== roleContext.getStore()) throw new Error('Agent role does not match the connection credential');
     return store.get(task_id, roleContext.getStore());

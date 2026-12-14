@@ -5,10 +5,10 @@ import { launch } from './launcher.js';
 
 const server = new McpServer({ name: 'freebuff-launcher', version: '1.0.0' });
 server.registerTool('freebuff_connect', {
-  description: 'Prepare a human-started inspection-only review with Freebuff, manage it, or retrieve saved reports. This launcher works while the bridge is stopped. delegate defaults to manual execution and returns handoff. Show the exact terminalCommand and prompt to the user for this taskId. The user runs the command and submits the prompt while present. Use handoff with taskId to retrieve these instructions again. Each review needs a separate user submission. For a new or changed project, inspect first, show the project and launch configuration to the user, and call approve with its fingerprint only after explicit user approval. Planning alone does not need this tool. Unsupported requests such as fixes require offering a review and waiting for acceptance. Reuse requestId when retrying a delegation. Poll report for the result and status for launch failures. Use logs for live output. Ask how to proceed on PROJECT_BUSY. Resume interrupted work only when explicitly requested.',
+  description: 'Delegate a human-started Freebuff review or general task, manage it, or retrieve saved reports. Set kind to review or task according to the user request; task requires instructions describing the objective and any authorized external actions. Existing project approval applies to both. The launcher works while the bridge is stopped. delegate returns a handoff. Show its exact terminalCommand and prompt to the user. The user runs the command and submits the prompt while present for each task. For a new or changed project, inspect first, show the project and launch configuration, and approve its fingerprint after user approval. Reuse requestId when retrying. Poll report for the result, verify the outcome independently where possible, and use status or logs for progress. Check partial work before resuming an interrupted task. Ask how to proceed on PROJECT_BUSY.',
   inputSchema: z.object({
     operation: z.string(), project: z.string(), fingerprint: z.string().optional(),
-    requestId: z.string().optional(), title: z.string().optional(), instructions: z.string().optional(),
+    requestId: z.string().optional(), title: z.string().optional(), instructions: z.string().optional(), kind: z.enum(['review', 'task']).optional(),
     taskId: z.string().optional(), answer: z.string().optional(),
   }),
 }, async request => {

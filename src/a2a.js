@@ -27,13 +27,13 @@ function asA2aTask(task) {
   const question = [...task.messages].reverse().find(entry => entry.agent === 'worker');
   const statusText = task.cancellation_requested ? 'Cancellation requested; waiting for Freebuff to acknowledge.'
     : task.status === 'awaiting_clarification' ? question?.message
-      : task.status === 'interrupted' ? 'Review interrupted. Send a resume request to continue.' : undefined;
+    : task.status === 'interrupted' ? 'Task interrupted. Check completed actions before sending a resume request.' : undefined;
   const status = { state: states[task.status], timestamp: task.updated_at };
   if (statusText) status.message = message(statusText, task.id, `${task.id}-status-${task.updated_at}`);
   const history = task.messages.map((entry, index) => message(entry.message, task.id, `${task.id}-message-${index + 1}`, entry.agent === 'worker' ? 'ROLE_AGENT' : 'ROLE_USER'));
   const result = { id: task.id, contextId: task.id, status, history,
-    metadata: { cancellationRequested: task.cancellation_requested, bridgeHistory: task.history } };
-  if (task.result) result.artifacts = [{ artifactId: 'review-report', name: 'Review report', parts: [
+    metadata: { kind: task.kind, cancellationRequested: task.cancellation_requested, bridgeHistory: task.history, progress: task.progress } };
+  if (task.result) result.artifacts = [{ artifactId: task.kind === 'review' ? 'review-report' : 'task-result', name: task.kind === 'review' ? 'Review report' : 'Task result', parts: [
     { text: task.result.summary }, { data: task.result, metadata: { mediaType: 'application/json' } },
   ] }];
   return result;
@@ -59,13 +59,16 @@ async function readJson(req) {
 
 export function createA2aHandler(store, project, baseUrl, onSubmission = () => {}) {
   const card = {
-    name: 'Freebuff Connect', description: 'Review uncommitted changes in the selected local project.',
+    name: 'Freebuff Connect', description: 'Review changes or carry out an assigned task in the selected local project.',
     supportedInterfaces: [{ url: baseUrl, protocolBinding: 'HTTP+JSON', protocolVersion: '1.0' }],
     version: '1.0.0', capabilities: { streaming: false, pushNotifications: false },
     securitySchemes: { coordinatorBearer: { httpAuthSecurityScheme: { scheme: 'Bearer' } } },
     securityRequirements: [{ coordinatorBearer: [] }],
     defaultInputModes: ['application/json'], defaultOutputModes: ['text/plain', 'application/json'],
-    skills: [{ id: 'review', name: 'Review uncommitted changes', description: 'Inspect every changed and untracked file in the selected Git project.', tags: ['review', 'git'] }],
+    skills: [
+      { id: 'review', name: 'Review uncommitted changes', description: 'Inspect every changed and untracked file in the selected Git project.', tags: ['review', 'git'] },
+      { id: 'task', name: 'Complete an assigned task', description: 'Carry out the objective and return the result and relevant evidence.', tags: ['task', 'git'] },
+    ],
   };
   return async (req, res) => {
     if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') return respond(res, 200, card);
@@ -82,12 +85,13 @@ export function createA2aHandler(store, project, baseUrl, onSubmission = () => {
           else if (current.status === 'interrupted' && data?.operation === 'resume') task = store.resume(input.taskId);
           else throw new Error('Task does not accept this message');
         } else {
-          if (data?.operation !== 'review') throw new Error('Unsupported operation');
+          if (!['review', 'task'].includes(data?.operation)) throw new Error('Unsupported operation');
           if (typeof data.project !== 'string' || path.resolve(data.project) !== project) throw new Error('Project mismatch');
-          if (typeof data.title !== 'string' || !data.title.trim()) throw new Error('Review title is required');
+          if (typeof data.title !== 'string' || !data.title.trim()) throw new Error('Task title is required');
           if (data.instructions !== undefined && typeof data.instructions !== 'string') throw new Error('Instructions must be text');
+          if (data.operation === 'task' && !data.instructions?.trim()) throw new Error('Task instructions are required');
           store.confirm('coordinator', project);
-          task = store.submit(`a2a:${input.messageId}`, data.title, data.instructions?.trim() || 'Review all uncommitted changes and untracked files.', 'review');
+          task = store.submit(`a2a:${input.messageId}`, data.title, data.instructions?.trim() || 'Review all uncommitted changes and untracked files.', data.operation);
         }
         onSubmission(task);
         return respond(res, 200, { task: asA2aTask(task) });

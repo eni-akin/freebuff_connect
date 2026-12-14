@@ -94,6 +94,34 @@ test('A2A review is completed through MCP and retrieved with the same task ID', 
   assert.equal((await call(coordinator, 'get_task', { task_id: id })).result.summary, 'New file checked');
 });
 
+test('A2A general task carries its objective and execution result through MCP', async (t) => {
+  const f = await fixture(t);
+  const bridge = await f.start();
+  const card = await a2a(bridge, '/.well-known/agent-card.json');
+  assert.ok(card.body.skills.some(skill => skill.id === 'task'));
+  const submitted = await a2a(bridge, '/message:send', { method: 'POST', body: { message: {
+    messageId: 'build-one', role: 'ROLE_USER', parts: [{ data: {
+      operation: 'task', project: f.project, title: 'Fix the bug', instructions: 'Fix the calculator and test it',
+    } }],
+  } } });
+  assert.equal(submitted.status, 200);
+  const id = submitted.body.task.id;
+  const worker = await f.connect('worker');
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const claimed = await call(worker, 'receive_task', { task_id: id });
+  assert.equal(claimed.kind, 'task');
+  assert.equal(claimed.instructions, 'Fix the calculator and test it');
+  await call(worker, 'report_progress', { task_id: id, summary: 'Fix committed', completed_actions: ['Committed abc123'], remaining: ['Open PR'] });
+  assert.deepEqual((await a2a(bridge, `/tasks/${id}`)).body.metadata.progress.completed_actions, ['Committed abc123']);
+  await call(worker, 'complete_task', { task_id: id, result: {
+    summary: 'Fixed calculator', findings: [], checks: ['Tests passed'], unverified: [],
+    changed_files: ['calculator.js'], commits: ['abc123'], pull_requests: ['https://example.test/pr/1'],
+  } });
+  const completed = await a2a(bridge, `/tasks/${id}`);
+  assert.equal(completed.body.artifacts[0].artifactId, 'task-result');
+  assert.deepEqual(completed.body.artifacts[0].parts[1].data.changed_files, ['calculator.js']);
+});
+
 test('A2A clarification, restart resume, and acknowledged cancellation share MCP state', async (t) => {
   const f = await fixture(t);
   execFileSync('git', ['init', '-q', f.project]);

@@ -45,9 +45,8 @@ async function stopWorker() {
 function prompt() {
   return `Use ONLY the freebuff-connect MCP bridge at http://127.0.0.1:${config.port}/mcp. ` +
     `Confirm project_path ${JSON.stringify(config.project)} as worker. Call receive_task. ` +
-    'For a review, inspect every path in review_input.changes and surrounding code as needed. ' +
-    'Shell commands may inspect the project but must not affect the repository or edit files. Do not read or expose credentials. ' +
-    'Submit complete_task with summary, findings with file locations, checks, unverified, and reviewed_files covering every changed path. ' +
+    'Follow the received task kind and instructions. For a review, inspect every path in review_input.changes, use inspection-only commands, and do not edit files. For a general task, carry out its objective using needed edits, commands, tests, and Git operations. Merge, deploy, publish, delete remote resources, or spend money only if explicitly authorized in the task. Do not read or expose credentials. ' +
+    'For general tasks, call report_progress after meaningful partial work and before consequential external actions, then record their result. Submit complete_task with summary, findings, checks, and unverified. For reviews, include reviewed_files for every changed path. For general tasks, include relevant changed_files, commits, pull_requests, artifacts, and external_actions. ' +
     'Use request_clarification when needed. Check get_task for cancellation_requested and acknowledge_cancellation after stopping. ' +
     'After completing a task, call receive_task again. If null, end the turn. Do not use another bridge or project.';
 }
@@ -117,7 +116,7 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
         if (worker && tasks.some(task => task.status === 'active' && lastStates.get(task.id) === 'awaiting_clarification')) worker.stdin.write(prompt() + '\n');
         if (worker) {
           for (const task of tasks) if (task.cancellation_requested && !lastCancellations.get(task.id)) {
-            worker.stdin.write(`Check get_task for task ${task.id}. Cancellation was requested. Stop reviewing and call acknowledge_cancellation for this task, then end the turn.\n`);
+            worker.stdin.write(`Check get_task for task ${task.id}. Cancellation was requested. Stop work and call acknowledge_cancellation for this task, then end the turn.\n`);
           }
         }
         lastStates = new Map(tasks.map(task => [task.id, task.status]));
@@ -140,7 +139,7 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
     }
     return {
       async authorizePickup(taskId) {
-        if (manual && !taskId) throw new Error('Manual reviews require the task_id selected by the user');
+        if (manual && !taskId) throw new Error('Manual tasks require the task_id selected by the user');
         if (store.list().some(task => ['active', 'awaiting_clarification'].includes(task.status))) return;
         const current = await projectConfig(config.project);
         if (!current.approved || current.fingerprint !== config.fingerprint) {

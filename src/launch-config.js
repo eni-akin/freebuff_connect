@@ -45,6 +45,14 @@ export async function projectConfig(project, worker) {
       } else if (info.isFile()) files.push({ file, hash: createHash('sha256').update(await readFile(file)).digest('hex') });
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
+  async function collectAgents(directory) {
+    try {
+      for (const entry of (await readdir(directory)).sort()) {
+        if (['skills', '.skill-lock.json', '__pycache__', '.DS_Store'].includes(entry)) continue;
+        await collect(path.join(directory, entry));
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   await collect(worker.command);
   // The installed wrapper delegates to these files; a binary update changes approval too.
   if (path.basename(worker.command) === 'freebuff') {
@@ -56,12 +64,12 @@ export async function projectConfig(project, worker) {
   for (const arg of worker.args) if (path.isAbsolute(arg)) await collect(arg);
   let parent = project;
   while (true) {
-    await collect(path.join(parent, '.agents'));
+    await collectAgents(path.join(parent, '.agents'));
     const next = path.dirname(parent);
     if (next === parent) break;
     parent = next;
   }
-  if (!project.startsWith(homedir() + path.sep)) await collect(path.join(homedir(), '.agents'));
+  if (!project.startsWith(homedir() + path.sep)) await collectAgents(path.join(homedir(), '.agents'));
   const fingerprint = createHash('sha256').update(JSON.stringify({ project, worker, files })).digest('hex');
   const previous = new Map((saved?.files ?? []).map(file => [file.file, file.hash]));
   const current = new Map(files.map(file => [file.file, file.hash]));

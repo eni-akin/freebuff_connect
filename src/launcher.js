@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
@@ -9,16 +9,30 @@ async function locked(fn) {
   await mkdir(stateRoot, { recursive: true, mode: 0o700 });
   const lock = path.join(stateRoot, 'launcher.lock');
   const ownerFile = path.join(lock, 'owner.json');
+  let acquired = false;
   for (let i = 0; i < 200; i++) {
-    try { await mkdir(lock); await saveJson(ownerFile, { pid: process.pid }); break; }
+    try { await mkdir(lock); await saveJson(ownerFile, { pid: process.pid }); acquired = true; break; }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const owner = await readJson(ownerFile);
-      if (owner && !processAlive(owner.pid)) { await rm(lock, { recursive: true, force: true }); continue; }
+      let abandoned = false;
+      try { abandoned = !owner && Date.now() - (await stat(lock)).mtimeMs > 10000; }
+      catch (missing) { if (missing.code === 'ENOENT') continue; throw missing; }
+      if ((owner && !processAlive(owner.pid)) || abandoned) {
+        const recovery = path.join(lock, 'recovery');
+        try {
+          await mkdir(recovery);
+          const latest = await readJson(ownerFile);
+          if ((latest && !processAlive(latest.pid)) || (!latest && abandoned)) await rm(lock, { recursive: true, force: true });
+          else await rm(recovery, { recursive: true, force: true });
+        } catch (recoveryError) { if (!['ENOENT', 'EEXIST'].includes(recoveryError.code)) throw recoveryError; }
+        continue;
+      }
       if (i === 199) throw new Error('Launcher is busy. Retry the same request ID.');
       await delay(100);
     }
   }
+  if (!acquired) throw new Error('Launcher lock could not be acquired');
   try { return await fn(); } finally { await rm(lock, { recursive: true, force: true }); }
 }
 
@@ -34,12 +48,12 @@ async function api(active, route, body) {
   return result;
 }
 
-async function ensureBridge(config) {
+async function ensureBridge(config, allowExistingConfiguration = false) {
   let active = await readJson(path.join(stateRoot, 'active.json'));
   if (active && processAlive(active.pid)) {
     const status = await api(active, '/local/status');
     if (status.instance !== active.instance || status.project !== active.project) throw new Error('Running bridge identity does not match the launcher');
-    if (active.project === config.project && status.fingerprint === config.fingerprint) return active;
+    if (active.project === config.project && (status.fingerprint === config.fingerprint || allowExistingConfiguration)) return active;
     if (status.workerRunning || status.tasks.some(task => ['queued', 'active', 'awaiting_clarification', 'interrupted'].includes(task.status))) {
       const error = new Error(`Project is busy: ${active.project}. Ask how to proceed before switching.`);
       error.code = 'PROJECT_BUSY';
@@ -62,10 +76,19 @@ async function ensureBridge(config) {
   const boot = path.join(config.directory, 'boot.json');
   await saveJson(boot, { project: config.project, directory: config.directory, worker: config.worker, fingerprint: config.fingerprint, port, idleMs, instance });
   const label = 'local.freebuff-connect.' + createHash('sha256').update(stateRoot).digest('hex').slice(0, 16);
-  try { execFileSync('/bin/launchctl', ['remove', label], { stdio: 'ignore' }); } catch {}
-  const environment = [`FREEBUFF_CONNECT_STATE=${stateRoot}`, `PATH=${process.env.PATH}`];
-  if (process.env.FREEBUFF_CONNECT_CREDENTIALS) environment.push(`FREEBUFF_CONNECT_CREDENTIALS=${process.env.FREEBUFF_CONNECT_CREDENTIALS}`);
-  execFileSync('/bin/launchctl', ['submit', '-l', label, '-o', path.join(config.directory, 'bridge.log'), '-e', path.join(config.directory, 'bridge.err'), '--', '/usr/bin/env', ...environment, process.execPath, fileURLToPath(new URL('./managed-bridge.js', import.meta.url)), boot], { stdio: 'pipe' });
+  const domain = `gui/${process.getuid()}`;
+  try { execFileSync('/bin/launchctl', ['bootout', `${domain}/${label}`], { stdio: 'ignore' }); } catch {}
+  const environment = { FREEBUFF_CONNECT_STATE: stateRoot, PATH: process.env.PATH };
+  if (process.env.FREEBUFF_CONNECT_CREDENTIALS) environment.FREEBUFF_CONNECT_CREDENTIALS = process.env.FREEBUFF_CONNECT_CREDENTIALS;
+  const service = {
+    Label: label, ProgramArguments: [process.execPath, fileURLToPath(new URL('./managed-bridge.js', import.meta.url)), boot],
+    EnvironmentVariables: environment, RunAtLoad: true, KeepAlive: false,
+    StandardOutPath: path.join(config.directory, 'bridge.log'), StandardErrorPath: path.join(config.directory, 'bridge.err'),
+  };
+  const serviceFile = path.join(stateRoot, 'bridge.plist');
+  await saveJson(serviceFile, service);
+  execFileSync('/usr/bin/plutil', ['-convert', 'xml1', serviceFile]);
+  execFileSync('/bin/launchctl', ['bootstrap', domain, serviceFile], { stdio: 'pipe' });
   for (let i = 0; i < 100; i++) {
     active = await readJson(path.join(stateRoot, 'active.json'));
     if (active?.instance === instance && processAlive(active.pid)) {
@@ -81,6 +104,7 @@ async function launchUnlocked(request) {
   if (!['inspect', 'approve', 'delegate', 'report', 'status', 'pause', 'unpause', 'revoke', 'retry', 'resume', 'reply', 'cancel', 'logs', 'stop'].includes(request.operation)) {
     return { code: 'UNSUPPORTED_OPERATION', error: 'Only inspection reviews are available. Offer a review and wait for acceptance before delegating.' };
   }
+  if (['report', 'cancel', 'resume', 'reply'].includes(request.operation) && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.taskId ?? '')) throw new Error('A valid taskId is required');
   const config = await projectConfig(request.project, request.worker);
   const active = await readJson(path.join(stateRoot, 'active.json'));
   const bridgeRunning = active?.project === config.project && processAlive(active.pid);
@@ -94,30 +118,30 @@ async function launchUnlocked(request) {
     }
     return { project: config.project, approved: true };
   }
-  if (!config.approved && !['report', 'status', 'logs', 'revoke', 'stop', 'cancel'].includes(request.operation)) return { code: 'APPROVAL_REQUIRED', error: 'Inspect the project and approve its current launch configuration', fingerprint: config.fingerprint };
+  if (!config.approved && !['report', 'status', 'logs', 'pause', 'revoke', 'stop', 'cancel'].includes(request.operation)) return { code: 'APPROVAL_REQUIRED', error: 'Inspect the project and approve its current launch configuration', fingerprint: config.fingerprint };
   if (request.operation === 'delegate' && (typeof request.requestId !== 'string' || !request.requestId || typeof request.title !== 'string' || !request.title.trim())) throw new Error('A stable requestId and review title are required');
-    if (request.operation === 'revoke') {
+  if (request.operation === 'revoke') {
       await saveJson(path.join(config.directory, 'approval.json'), { ...(config.saved ?? {}), project: config.project, worker: config.worker, revoked: true });
-    }
-    const running = await ensureBridge(config);
-    if (request.operation === 'delegate') {
+  }
+  const running = await ensureBridge(config, ['report', 'status', 'logs', 'pause', 'revoke', 'stop', 'cancel'].includes(request.operation));
+  if (request.operation === 'delegate') {
       const result = await api(running, '/message:send', { message: { messageId: request.requestId, role: 'ROLE_USER', parts: [{ data: { operation: 'review', project: config.project, title: request.title, ...(request.instructions === undefined ? {} : { instructions: request.instructions }) } }] } });
       return { ...result, project: config.project, bridgeRunning: true };
-    }
-    if (request.operation === 'report') return api(running, `/tasks/${request.taskId}`);
-    if (request.operation === 'status') return api(running, '/local/status');
-    if (request.operation === 'logs') {
+  }
+  if (request.operation === 'report') return api(running, `/tasks/${request.taskId}`);
+  if (request.operation === 'status') return api(running, '/local/status');
+  if (request.operation === 'logs') {
       let text = '';
       try { text = await readFile(path.join(config.directory, 'worker.log'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       return { project: config.project, log: path.join(config.directory, 'worker.log'), output: text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').slice(-12000) };
-    }
-    if (request.operation === 'cancel') return api(running, `/tasks/${request.taskId}:cancel`, {});
-    if (['resume', 'reply'].includes(request.operation)) {
+  }
+  if (request.operation === 'cancel') return api(running, `/tasks/${request.taskId}:cancel`, {});
+  if (['resume', 'reply'].includes(request.operation)) {
       const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume' } : { answer: request.answer } }] } });
       if (request.operation === 'resume') await api(running, '/local/action', { operation: 'retry' });
       return result;
-    }
-    return api(running, '/local/action', { operation: request.operation });
+  }
+  return api(running, '/local/action', { operation: request.operation });
 }
 
 export async function launch(request) { return locked(() => launchUnlocked(request)); }

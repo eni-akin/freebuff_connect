@@ -89,7 +89,7 @@ test('cold delegations share one startup and reports survive idle shutdown witho
   assert.equal(status.tasks.filter(task => task.status === 'completed').length, 2, JSON.stringify(status));
   assert.equal(new Set(status.tasks.map(task => task.id)).size, 2);
   const log = await f.run('logs');
-  assert.match(log.output, /Fixture/);
+  assert.match(log.output, /Enter a coding task/);
   await new Promise(resolve => setTimeout(resolve, 3000));
   assert.equal((await f.run('inspect')).bridgeRunning, false);
   const report = await f.run('report', { taskId: one.task.id });
@@ -183,4 +183,16 @@ test('an idle bridge switches projects and unfinished work prevents a switch', a
   await f.run('stop', { project: other });
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal((await f.run('status')).pickupMode, 'paused');
+});
+
+test('revoke requests cancellation of a claimed review and preserves its readable record', async (t) => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs'), '--clarify'] });
+  const review = await f.run('delegate', { requestId: 'revoke-active', title: 'Active review' });
+  await waitFor(f, s => s.tasks[0].status === 'awaiting_clarification');
+  const revoked = await f.run('revoke');
+  assert.equal(revoked.tasks[0].cancellation_requested, true);
+  await waitFor(f, s => s.tasks[0].status === 'cancelled');
+  assert.equal((await f.run('report', { taskId: review.task.id })).status.state, 'TASK_STATE_CANCELED');
+  assert.equal((await f.run('inspect')).approved, false);
 });

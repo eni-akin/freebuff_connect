@@ -33,7 +33,7 @@ async function stopWorker() {
   if (!worker) return;
   const running = worker;
   await new Promise(resolve => {
-    running.once('exit', resolve);
+    running.once('close', resolve);
     running.kill('SIGTERM');
   });
 }
@@ -50,9 +50,11 @@ function prompt() {
 
 function launchWorker(store) {
   attempted = true;
+  const environment = { ...process.env, BRIDGE_MCP_URL: `http://127.0.0.1:${config.port}/mcp`, BRIDGE_WORKER_TOKEN: tokens.BRIDGE_WORKER_TOKEN, BRIDGE_WORKER_AUTHORIZATION: `Bearer ${tokens.BRIDGE_WORKER_TOKEN}` };
+  delete environment.BRIDGE_COORDINATOR_TOKEN;
   const child = spawn('/usr/bin/python3', [fileURLToPath(new URL('./worker-terminal.py', import.meta.url))], {
     cwd: config.project, stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, ...tokens, BRIDGE_MCP_URL: `http://127.0.0.1:${config.port}/mcp`, BRIDGE_WORKER_AUTHORIZATION: `Bearer ${tokens.BRIDGE_WORKER_TOKEN}` },
+    env: environment,
   });
   worker = child;
   const started = Date.now();

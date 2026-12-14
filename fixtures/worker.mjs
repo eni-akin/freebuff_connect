@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import readline from 'node:readline';
 import { readFile, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
+if (process.env.BRIDGE_COORDINATOR_TOKEN) throw new Error('Worker must not inherit a coordinator credential');
 const input = readline.createInterface({ input: process.stdin });
 console.log('Enter a coding task');
 await new Promise(resolve => input.once('line', resolve));
@@ -28,6 +29,11 @@ while (true) {
   if (process.argv.includes('--clarify')) {
     await call('request_clarification', { task_id: task.id, message: 'What should I focus on?' });
     await new Promise(resolve => input.once('line', resolve));
+    const current = await call('get_task', { task_id: task.id });
+    if (current.cancellation_requested) {
+      await call('acknowledge_cancellation', { task_id: task.id });
+      continue;
+    }
   }
   await call('complete_task', { task_id: task.id, result: { summary: 'Fixture review finished', findings: [], checks: ['Read fixture'], unverified: [], reviewed_files: task.review_input.changes.map(change => change.path) } });
 }

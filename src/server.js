@@ -10,6 +10,7 @@ import path from 'node:path';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { toNodeHandler, localhostHostValidation, localhostOriginValidation } from '@modelcontextprotocol/node';
 import * as z from 'zod/v4';
+import { createA2aHandler } from './a2a.js';
 
 const reportSchema = z.object({
   summary: z.string().min(1),
@@ -301,9 +302,12 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
   const nodeHandler = toNodeHandler(handler);
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
+  let a2aHandler;
   const httpServer = createServer((req, res) => {
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
-    if (req.url !== '/mcp') { res.writeHead(404); res.end(); return; }
+    const isCard = req.method === 'GET' && req.url === '/.well-known/agent-card.json';
+    const isMcp = req.url === '/mcp';
+    if (!isCard && !isMcp && !/^\/tasks\/|^\/message:send$/.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
     const supplied = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     const matches = (expected) => {
       if (!supplied) return false;
@@ -312,10 +316,17 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
       return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
     };
     const role = matches(roleTokens.coordinator) ? 'coordinator' : matches(roleTokens.worker) ? 'worker' : null;
+    if (isCard) { void a2aHandler(req, res); return; }
+    if (!isMcp) {
+      if (role !== 'coordinator') { res.writeHead(401); res.end('Unauthorized'); return; }
+      void a2aHandler(req, res);
+      return;
+    }
     if (!role) { res.writeHead(401); res.end('Unauthorized'); return; }
     roleContext.run(role, () => { void nodeHandler(req, res); });
   });
   await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(port, '127.0.0.1', resolve); });
+  a2aHandler = createA2aHandler(store, canonicalProject, `http://127.0.0.1:${httpServer.address().port}`);
   return {
     url: `http://127.0.0.1:${httpServer.address().port}/mcp`,
     async close() {

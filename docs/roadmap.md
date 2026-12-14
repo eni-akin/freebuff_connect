@@ -48,11 +48,15 @@ Present evidence and remaining limitations to the user. Confirm the A2A protocol
 
 Exit condition — the user confirms the detailed A2A design.
 
+Completed through the decisions recorded in [issue #9](https://github.com/eni-akin/freebuff_connect/issues/9).
+
 ## 7. Implement and validate the A2A extension
 
 Expose an Agent Card and A2A task interface over the existing queue and history. Verify discovery, submission, status updates, and result retrieval from an A2A client while Freebuff continues receiving work through MCP.
 
 Exit condition — an A2A-submitted review completes through the validated worker workflow.
+
+Completed in the [isolated live A2A acceptance run](a2a-acceptance.md).
 
 ## 8. Enforce repository-preserving reviews
 

@@ -131,6 +131,21 @@ function createStore(db, project) {
     };
   };
   return {
+    list() { return db.prepare('SELECT id FROM tasks ORDER BY created_at, rowid').all().map(row => task(row.id)); },
+    pickupMode() { return db.prepare("SELECT value FROM metadata WHERE key = 'pickup_mode'").get()?.value ?? 'enabled'; },
+    setPickupMode(mode) {
+      if (!['enabled', 'paused', 'revoked'].includes(mode)) throw new Error('Invalid pickup mode');
+      db.prepare("INSERT INTO metadata(key,value) VALUES ('pickup_mode',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(mode);
+      if (mode === 'revoked') {
+        for (const current of this.list()) {
+          if (['queued', 'active', 'awaiting_clarification', 'interrupted'].includes(current.status)) this.cancel(current.id);
+        }
+      }
+      return mode;
+    },
+    interrupt() {
+      for (const row of db.prepare("SELECT id FROM tasks WHERE status IN ('active','awaiting_clarification')").all()) record(row.id, 'interrupted');
+    },
     confirm(agent, projectPath) {
       if (projectPath !== project) throw new Error(`Project mismatch: expected ${project}`);
       db.prepare('INSERT INTO confirmations(agent, confirmed_at) VALUES (?, ?) ON CONFLICT(agent) DO UPDATE SET confirmed_at = excluded.confirmed_at').run(agent, now());
@@ -138,6 +153,7 @@ function createStore(db, project) {
     },
     submit(requestId, title, instructions, kind = 'task') {
       confirmed('coordinator');
+      if (this.pickupMode() === 'revoked') throw new Error('Project approval revoked');
       return transaction(() => {
         const existing = db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(requestId);
         if (existing) {
@@ -156,6 +172,7 @@ function createStore(db, project) {
       return transaction(() => {
         const active = db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification') LIMIT 1").get();
         if (active) return task(active.id);
+        if (this.pickupMode() !== 'enabled') return null;
         const next = db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
         if (!next) return null;
         const current = task(next.id);
@@ -288,7 +305,7 @@ function registerTools(store, roleContext) {
   return server;
 }
 
-export async function startBridge({ project, db, port = 3999, roleTokens }) {
+export async function startBridge({ project, db, port = 3999, roleTokens, manage }) {
   if (!roleTokens?.coordinator || !roleTokens?.worker || roleTokens.coordinator === roleTokens.worker) {
     throw new Error('Distinct coordinator and worker credentials are required');
   }
@@ -303,11 +320,13 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
   let a2aHandler;
+  let lifecycle;
   const httpServer = createServer((req, res) => {
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
     const isCard = req.method === 'GET' && req.url === '/.well-known/agent-card.json';
     const isMcp = req.url === '/mcp';
-    if (!isCard && !isMcp && !/^\/tasks\/|^\/message:send$/.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
+    const isLocal = Boolean(lifecycle) && ['/local/status', '/local/action'].includes(req.url);
+    if (!isCard && !isMcp && !isLocal && !/^\/tasks\/|^\/message:send$/.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
     const supplied = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     const matches = (expected) => {
       if (!supplied) return false;
@@ -316,6 +335,23 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
       return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
     };
     const role = matches(roleTokens.coordinator) ? 'coordinator' : matches(roleTokens.worker) ? 'worker' : null;
+    lifecycle?.touch();
+    if (isLocal) {
+      if (role !== 'coordinator') { res.writeHead(401); res.end('Unauthorized'); return; }
+      void (async () => {
+        try {
+          let result;
+          if (req.method === 'GET' && req.url === '/local/status') result = lifecycle.status();
+          else if (req.method === 'POST' && req.url === '/local/action') {
+            let body = '';
+            for await (const chunk of req) { body += chunk; if (body.length > 65536) throw new Error('Request too large'); }
+            result = await lifecycle.action(JSON.parse(body));
+          } else throw new Error('Unsupported local operation');
+          res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(result));
+        } catch (error) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: error.message })); }
+      })();
+      return;
+    }
     if (isCard) { void a2aHandler(req, res); return; }
     if (!isMcp) {
       if (role !== 'coordinator') { res.writeHead(401); res.end('Unauthorized'); return; }
@@ -327,6 +363,7 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
   });
   await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(port, '127.0.0.1', resolve); });
   a2aHandler = createA2aHandler(store, canonicalProject, `http://127.0.0.1:${httpServer.address().port}`);
+  lifecycle = manage?.(store);
   return {
     url: `http://127.0.0.1:${httpServer.address().port}/mcp`,
     async close() {

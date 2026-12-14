@@ -56,7 +56,7 @@ export async function projectConfig(project, worker) {
 }
 
 export async function credentials() {
-  const file = path.join(homedir(), '.config/freebuff-connect/tokens.env');
+  const file = process.env.FREEBUFF_CONNECT_CREDENTIALS || path.join(homedir(), '.config/freebuff-connect/tokens.env');
   const text = await readFile(file, 'utf8');
   const result = {};
   for (const name of ['BRIDGE_COORDINATOR_TOKEN', 'BRIDGE_WORKER_TOKEN']) {

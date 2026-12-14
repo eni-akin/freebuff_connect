@@ -1,0 +1,22 @@
+// Process-boundary fixture using the same public MCP contract as the installed CLI.
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import readline from 'node:readline';
+const input = readline.createInterface({ input: process.stdin });
+console.log('Enter a coding task');
+await new Promise(resolve => input.once('line', resolve));
+const client = new Client({ name: 'worker-fixture', version: '1.0.0' });
+await client.connect(new StreamableHTTPClientTransport(new URL(process.env.BRIDGE_MCP_URL), { requestInit: { headers: { Authorization: process.env.BRIDGE_WORKER_AUTHORIZATION } } }));
+async function call(name, args) {
+  const raw = await client.callTool({ name, arguments: args });
+  if (raw.isError) throw new Error(raw.content[0].text);
+  return JSON.parse(raw.content[0].text);
+}
+await call('confirm_project', { agent: 'worker', project_path: process.cwd() });
+while (true) {
+  const task = await call('receive_task', {});
+  if (!task) break;
+  await call('complete_task', { task_id: task.id, result: { summary: 'Fixture review finished', findings: [], checks: ['Read fixture'], unverified: [], reviewed_files: task.review_input.changes.map(change => change.path) } });
+}
+console.log('Fixture turn finished');
+await client.close();
+input.close();

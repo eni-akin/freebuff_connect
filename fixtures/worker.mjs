@@ -1,9 +1,16 @@
 // Process-boundary fixture using the same public MCP contract as the installed CLI.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import readline from 'node:readline';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 const input = readline.createInterface({ input: process.stdin });
 console.log('Enter a coding task');
 await new Promise(resolve => input.once('line', resolve));
+const marker = path.join(process.cwd(), '.git', 'worker-attempts');
+let attempts = 0;
+try { attempts = Number(await readFile(marker, 'utf8')); } catch {}
+await writeFile(marker, String(attempts + 1));
+if (process.argv.includes('--fail-always') || (process.argv.includes('--fail-once') && attempts === 0)) process.exit(1);
 const client = new Client({ name: 'worker-fixture', version: '1.0.0' });
 await client.connect(new StreamableHTTPClientTransport(new URL(process.env.BRIDGE_MCP_URL), { requestInit: { headers: { Authorization: process.env.BRIDGE_WORKER_AUTHORIZATION } } }));
 async function call(name, args) {
@@ -15,6 +22,11 @@ await call('confirm_project', { agent: 'worker', project_path: process.cwd() });
 while (true) {
   const task = await call('receive_task', {});
   if (!task) break;
+  if (process.argv.includes('--crash-once') && attempts === 0) process.exit(1);
+  if (process.argv.includes('--clarify')) {
+    await call('request_clarification', { task_id: task.id, message: 'What should I focus on?' });
+    await new Promise(resolve => input.once('line', resolve));
+  }
   await call('complete_task', { task_id: task.id, result: { summary: 'Fixture review finished', findings: [], checks: ['Read fixture'], unverified: [], reviewed_files: task.review_input.changes.map(change => change.path) } });
 }
 console.log('Fixture turn finished');

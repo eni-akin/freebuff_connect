@@ -133,6 +133,12 @@ function createStore(db, project) {
   return {
     list() { return db.prepare('SELECT id FROM tasks ORDER BY created_at, rowid').all().map(row => task(row.id)); },
     pickupMode() { return db.prepare("SELECT value FROM metadata WHERE key = 'pickup_mode'").get()?.value ?? 'enabled'; },
+    applyApproval(approvedAt) {
+      if (db.prepare("SELECT value FROM metadata WHERE key = 'applied_approval'").get()?.value !== approvedAt) {
+        this.setPickupMode('enabled');
+        db.prepare("INSERT INTO metadata(key,value) VALUES ('applied_approval',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(approvedAt);
+      }
+    },
     setPickupMode(mode) {
       if (!['enabled', 'paused', 'revoked'].includes(mode)) throw new Error('Invalid pickup mode');
       db.prepare("INSERT INTO metadata(key,value) VALUES ('pickup_mode',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(mode);

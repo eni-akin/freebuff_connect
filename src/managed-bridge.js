@@ -7,6 +7,7 @@ import { credentials, projectConfig, saveJson, stateRoot } from './launch-config
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
 const tokens = await credentials();
+const approval = await projectConfig(config.project);
 const log = path.join(config.directory, 'worker.log');
 let bridge;
 let worker;
@@ -68,6 +69,8 @@ function launchWorker(store) {
       store.interrupt();
       workerError = 'Worker stopped after claiming work. Explicit resume is required.';
       failures = 2;
+    } else if (!closing && store.list().some(task => task.status === 'queued')) {
+      workerError = 'Worker exited before claiming queued work. Startup will be retried once; use retry after two failures.';
     }
   });
 }
@@ -77,6 +80,8 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
   roleTokens: { coordinator: tokens.BRIDGE_COORDINATOR_TOKEN, worker: tokens.BRIDGE_WORKER_TOKEN },
   manage(store) {
     store.confirm('coordinator', config.project);
+    if (approval.saved?.revoked) store.setPickupMode('revoked');
+    else if (approval.saved?.approvedAt) store.applyApproval(approval.saved.approvedAt);
     timer = setInterval(() => { void tick(store).catch(error => { workerError = error.message; }); }, 500);
     let lastStates = new Map();
     async function tick() {

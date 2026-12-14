@@ -86,3 +86,37 @@ test('cold delegations share one startup and reports survive idle shutdown witho
   assert.equal(report.status.state, 'TASK_STATE_COMPLETED');
   assert.equal((await f.run('status')).workerRunning, false);
 });
+
+test('worker launch retries once while keeping the submitted task ID', async (t) => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs'), '--fail-once'] });
+  const result = await f.run('delegate', { requestId: 'retry', title: 'Retry review' });
+  let status;
+  for (let i = 0; i < 100; i++) {
+    status = await f.run('status');
+    if (status.tasks?.[0]?.status === 'completed') break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  assert.equal(status.tasks.length, 1);
+  assert.equal(status.tasks[0].id, result.task.id);
+  assert.equal(status.tasks[0].status, 'completed');
+});
+
+test('pause and revoke survive bridge restarts and reapproval permits fresh work', async (t) => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs')] });
+  await f.run('pause');
+  const held = await f.run('delegate', { requestId: 'held', title: 'Held review' });
+  assert.equal((await f.run('status')).workerRunning, false);
+  await f.run('revoke');
+  const canceled = await f.run('report', { taskId: held.task.id });
+  assert.equal(canceled.status.state, 'TASK_STATE_CANCELED');
+  assert.equal((await f.run('delegate', { requestId: 'denied', title: 'Denied' })).code, 'APPROVAL_REQUIRED');
+  await f.run('stop');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await f.approve();
+  const fresh = await f.run('delegate', { requestId: 'fresh', title: 'Fresh review' });
+  assert.ok(fresh.task?.id, JSON.stringify(fresh));
+  assert.notEqual(fresh.task.id, held.task.id);
+  await f.run('cancel', { taskId: fresh.task.id });
+});

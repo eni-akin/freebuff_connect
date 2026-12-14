@@ -311,3 +311,17 @@ test('manual mode never launches an approved worker even without a provider bloc
   assert.equal(status.tasks[0].status, 'queued');
   await assert.rejects(readFile(path.join(f.project, '.git', 'worker-attempts')), { code: 'ENOENT' });
 });
+
+test('approved project delegates a general task with task-specific handoff', async t => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs')] });
+  const task = await f.run('delegate', { executionMode: 'manual', kind: 'task', requestId: 'fix-one', title: 'Fix calculator', instructions: 'Fix arithmetic and run tests' });
+  assert.ok(task.task?.id, JSON.stringify(task));
+  assert.match(task.handoff.prompt, /edit files, run commands and tests/);
+  assert.doesNotMatch(task.handoff.prompt, /Review only this task/);
+  assert.equal((await f.run('handoff', { executionMode: 'manual', taskId: task.task.id })).prompt, task.handoff.prompt);
+  const status = await f.run('status', { executionMode: 'manual' });
+  assert.equal(status.workerRunning, false);
+  assert.equal(status.tasks[0].kind, 'task');
+  await f.run('cancel', { executionMode: 'manual', taskId: task.task.id });
+});

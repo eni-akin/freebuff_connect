@@ -102,25 +102,26 @@ async function ensureBridge(config, executionMode, allowExistingConfiguration = 
 
 function shellQuote(value) { return "'" + value.replaceAll("'", "'\\''") + "'"; }
 
-function manualHandoff(config, running, taskId) {
+function manualHandoff(config, running, taskId, kind = 'review') {
   const command = [config.worker.command, ...config.worker.args, '--cwd', config.project].map(shellQuote).join(' ');
+  const taskPrompt = kind === 'review'
+    ? 'Review only this task. Read its instructions and every path in review_input.changes, inspecting surrounding code as needed. Shell commands may inspect the project but must not affect the repository or edit files. Do not read or expose credentials. Submit complete_task for this ID with summary, findings with file locations, checks, unverified, and reviewed_files covering every changed path. '
+    : 'Complete this assigned task using the objective and instructions returned by receive_task. You may investigate, edit files, run commands and tests, install dependencies, and use Git as needed for this task. Choose a separate worktree for independent work or the current checkout when the task concerns uncommitted changes. Preserve unrelated user work. Merge, deploy, publish, delete remote resources, or spend money only when the assignment explicitly authorizes that action. Call report_progress after meaningful partial work and before consequential external actions, then record their result. Record changes, checks, commits, pull requests, external actions, and anything unverified in the complete_task result. Before repeating an action after interruption, inspect local and external state. Do not read or expose credentials. '
   return {
     taskId, executionMode: 'manual', status: 'USER_ACTION_REQUIRED',
     terminalCommand: `(\nsource ${shellQuote(path.resolve(credentialFile()))}\nunset BRIDGE_COORDINATOR_TOKEN\nexport BRIDGE_WORKER_AUTHORIZATION="Bearer $BRIDGE_WORKER_TOKEN"\n${command}\n)`,
-    prompt: `I am starting and supervising this review. Use the freebuff-connect MCP bridge at http://127.0.0.1:${running.port}/mcp. ` +
+    prompt: `I am starting and supervising this ${kind === 'review' ? 'review' : 'task'}. Use the freebuff-connect MCP bridge at http://127.0.0.1:${running.port}/mcp. ` +
       `Confirm project_path ${JSON.stringify(config.project)} as worker. Call receive_task with task_id ${JSON.stringify(taskId)}. ` +
-      'Review only this task. Read its instructions and every path in review_input.changes, inspecting surrounding code as needed. ' +
-      'Shell commands may inspect the project but must not affect the repository or edit files. Do not read or expose credentials. ' +
-      'Submit complete_task for this ID with summary, findings with file locations, checks, unverified, and reviewed_files covering every changed path. ' +
+      taskPrompt +
       'Use request_clarification if needed. Check get_task for cancellation_requested and acknowledge_cancellation after stopping. ' +
-      'After reporting or cancellation, end this turn. Ask me to initiate any subsequent review.',
+      'After reporting or cancellation, end this turn. Ask me to initiate any subsequent task.',
     instructions: 'Run the terminal command yourself, review and submit the prompt in Freebuff, and remain present. Approve trusted MCP configuration if Freebuff asks. The bridge must already be configured in your Freebuff MCP settings.',
   };
 }
 
 async function launchUnlocked(request) {
   if (!['inspect', 'approve', 'delegate', 'report', 'status', 'pause', 'unpause', 'revoke', 'retry', 'resume', 'reply', 'cancel', 'logs', 'stop', 'handoff'].includes(request.operation)) {
-    return { code: 'UNSUPPORTED_OPERATION', error: 'Only inspection reviews are available. Offer a review and wait for acceptance before delegating.' };
+    return { code: 'UNSUPPORTED_OPERATION', error: 'Use delegate with kind review or task for supported work.' };
   }
   if (['report', 'cancel', 'resume', 'reply', 'handoff'].includes(request.operation) && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.taskId ?? '')) throw new Error('A valid taskId is required');
   const executionMode = request.executionMode ?? 'manual';
@@ -141,20 +142,23 @@ async function launchUnlocked(request) {
   if (!config.approved && !['report', 'status', 'logs', 'pause', 'revoke', 'stop', 'cancel'].includes(request.operation)) return { code: 'APPROVAL_REQUIRED', error: 'Inspect the project and approve its current launch configuration', fingerprint: config.fingerprint };
   const block = await readJson(providerBlockFile()) ?? await readJson(path.join(config.directory, 'provider-block.json'));
   if (block && executionMode === 'automatic' && ['delegate', 'retry', 'resume', 'unpause'].includes(request.operation)) return { code: 'PROVIDER_BLOCKED', error: block.reason };
-  if (request.operation === 'delegate' && (typeof request.requestId !== 'string' || !request.requestId || typeof request.title !== 'string' || !request.title.trim())) throw new Error('A stable requestId and review title are required');
+  if (request.operation === 'delegate' && (typeof request.requestId !== 'string' || !request.requestId || typeof request.title !== 'string' || !request.title.trim())) throw new Error('A stable requestId and task title are required');
+  if (request.operation === 'delegate' && !['review', 'task'].includes(request.kind ?? 'review')) throw new Error('Kind must be review or task');
+  if (request.operation === 'delegate' && request.kind === 'task' && !request.instructions?.trim()) throw new Error('Task instructions are required');
   if (request.operation === 'revoke') {
     await saveJson(path.join(config.directory, 'approval.json'), { ...(config.saved ?? {}), project: config.project, worker: config.worker, revoked: true });
   }
   const running = await ensureBridge(config, executionMode, ['report', 'status', 'logs', 'pause', 'revoke', 'stop', 'cancel'].includes(request.operation));
   if (request.operation === 'delegate') {
-    const result = await api(running, '/message:send', { message: { messageId: request.requestId, role: 'ROLE_USER', parts: [{ data: { operation: 'review', project: config.project, title: request.title, ...(request.instructions === undefined ? {} : { instructions: request.instructions }) } }] } });
-    return { ...result, project: config.project, bridgeRunning: true, ...(executionMode === 'manual' ? { handoff: manualHandoff(config, running, result.task.id) } : {}) };
+    const kind = request.kind ?? 'review';
+    const result = await api(running, '/message:send', { message: { messageId: request.requestId, role: 'ROLE_USER', parts: [{ data: { operation: kind, project: config.project, title: request.title, ...(request.instructions === undefined ? {} : { instructions: request.instructions }) } }] } });
+    return { ...result, project: config.project, bridgeRunning: true, ...(executionMode === 'manual' ? { handoff: manualHandoff(config, running, result.task.id, kind) } : {}) };
   }
   if (request.operation === 'handoff') {
     const status = await api(running, '/local/status');
     if (status.executionMode !== 'manual') throw new Error('This bridge uses automatic execution');
-    await api(running, `/tasks/${request.taskId}`);
-    return manualHandoff(config, running, request.taskId);
+    const task = await api(running, `/tasks/${request.taskId}`);
+    return manualHandoff(config, running, request.taskId, task.metadata.kind);
   }
   if (request.operation === 'report') return api(running, `/tasks/${request.taskId}`);
   if (request.operation === 'status') return api(running, '/local/status');
@@ -165,9 +169,9 @@ async function launchUnlocked(request) {
   }
   if (request.operation === 'cancel') return api(running, `/tasks/${request.taskId}:cancel`, {});
   if (['resume', 'reply'].includes(request.operation)) {
-    const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume' } : { answer: request.answer } }] } });
+    const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume', reconciliation: request.reconciliation } : { answer: request.answer } }] } });
     if (request.operation === 'resume') await api(running, '/local/action', { operation: 'retry' });
-    return { ...result, ...(executionMode === 'manual' ? { handoff: manualHandoff(config, running, request.taskId) } : {}) };
+    return { ...result, ...(executionMode === 'manual' ? { handoff: manualHandoff(config, running, request.taskId, result.task.metadata.kind) } : {}) };
   }
   return api(running, '/local/action', { operation: request.operation });
 }

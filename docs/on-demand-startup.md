@@ -28,7 +28,7 @@ For an existing manual pilot bridge, first finish or explicitly resolve its unfi
 
 Codex calls `inspect` with the project path. Show the user the canonical path, worker command, and launch configuration or changes before calling `approve` with the returned fingerprint. Approval persists across launcher and bridge restarts. Ordinary source edits keep it valid. Moving the project or changing the worker executable, installed Freebuff binary, or agent/MCP launch definitions requires fresh approval. Skill caches and the skill lock file are excluded from the launch fingerprint.
 
-Private bearer credentials are loaded from the user's existing credential file. Worker processes receive the worker credential. The launcher reads the coordinator credential itself. Approval authorizes inspection-only reviews. Commands affecting a repository and file edits still require separately authorized work.
+Private bearer credentials are loaded from the user's existing credential file. Worker processes receive the worker credential. The launcher reads the coordinator credential itself. Approval establishes the project and trusted launch configuration. Each assignment determines the work Freebuff may perform. See [general tasks](general-tasks.md) for execution tasks.
 
 ## Operations
 
@@ -58,7 +58,7 @@ One project uses port 3999 at a time. An idle bridge switches immediately to ano
 
 In manual mode, you control the Freebuff terminal and submit each review prompt yourself. For clarification, Codex can send `reply` and show the handoff again so you can continue the selected review. In automatic mode, the managed worker stops after the queue drains. The bridge shuts down after ten idle minutes. Pending clarification, interrupted work, held queued reviews, and pending cancellation keep it available. Reading a report refreshes the idle timer. Paused and revoked states persist. Reapproving a revoked project permits fresh reviews and preserves canceled task records.
 
-An unsupported request, such as asking the launcher to fix files, returns a capability explanation before startup. Codex offers a review and waits for acceptance before submitting one.
+Use `kind: "review"` for inspection and `kind: "task"` with an objective for general execution. The selected kind appears in the task handoff. Unsupported launcher operations return a capability explanation before startup.
 
 ## Direct launcher command
 

@@ -302,7 +302,7 @@ function createStore(db, project) {
       return transaction(() => {
         const current = task(id);
         if (current.status !== 'interrupted' || current.cancellation_requested) throw new Error(`Task is ${current.status}${current.cancellation_requested ? ' with cancellation requested' : ''}, not resumable`);
-        if (current.kind === 'task' && current.progress?.completed_actions?.length && !reconciliation?.trim()) throw new Error('Task resume requires a reconciliation of local and external state');
+        if (current.kind === 'task' && current.progress_history.some(update => update.completed_actions.length) && !reconciliation?.trim()) throw new Error('Task resume requires a reconciliation of local and external state');
         if (reconciliation) db.prepare('INSERT INTO task_messages(task_id, agent, message, at) VALUES (?, ?, ?, ?)').run(id, 'coordinator', reconciliation, now());
         record(id, 'queued');
         return task(id);

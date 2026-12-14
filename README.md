@@ -1,10 +1,10 @@
 # Freebuff Connect
 
-Connect Codex and a terminal-based Freebuff agent through a local MCP task bridge, then extend the validated workflow with an A2A interface.
+Connect Codex and a terminal-based Freebuff agent through a local MCP task bridge with an A2A review interface.
 
 ## Project status
 
-The local MCP task exchange and recovery tools are implemented. Client integration is tracked in the roadmap.
+The local MCP task exchange, recovery tools, and A2A review interface are implemented. Installed-client A2A acceptance is still pending.
 
 ## Run the bridge
 
@@ -68,7 +68,7 @@ The bridge uses MCP over local HTTP and SQLite for persistent tasks, results, an
 - **Session** — a collaboration tied to one selected project.
 - **Task** — an assignment with an identifier, status, messages, and eventual result.
 - **MCP** — Model Context Protocol, used by Codex and Freebuff to call bridge tools.
-- **A2A** — Agent2Agent Protocol, planned for discovery and task exchange with additional compatible clients.
+- **A2A** — Agent2Agent Protocol, used for discovery and review task exchange with additional compatible clients.
 
 ## Known integration questions
 

@@ -79,7 +79,9 @@ test('A2A review is completed through MCP and retrieved with the same task ID', 
   assert.equal((await a2a(bridge, '/message:send', { method: 'POST', body: request })).body.task.id, id);
   const conflict = structuredClone(request);
   conflict.message.parts[0].data.instructions = 'Different request';
-  assert.equal((await a2a(bridge, '/message:send', { method: 'POST', body: conflict })).status, 409);
+  const conflictingResponse = await a2a(bridge, '/message:send', { method: 'POST', body: conflict });
+  assert.equal(conflictingResponse.status, 409);
+  assert.equal(conflictingResponse.body.error.code, 409);
   const assignment = await call(worker, 'receive_task', {});
   assert.equal(assignment.id, id);
   assert.deepEqual(assignment.review_input.changes.map(change => change.path), ['new.txt']);
@@ -108,6 +110,7 @@ test('A2A clarification, restart resume, and acknowledged cancellation share MCP
   await f.stop();
   bridge = await f.start();
   assert.equal((await a2a(bridge, `/tasks/${id}`)).body.status.state, 'TASK_STATE_INPUT_REQUIRED');
+  assert.ok((await a2a(bridge, `/tasks/${id}`)).body.metadata.bridgeHistory.some(event => event.status === 'interrupted'));
   const resumed = await a2a(bridge, '/message:send', { method: 'POST', body: { message: { messageId: 'resume-one', taskId: id, role: 'ROLE_USER', parts: [{ data: { operation: 'resume' } }] } } });
   assert.equal(resumed.body.task.id, id);
   assert.equal(resumed.body.task.status.state, 'TASK_STATE_SUBMITTED');

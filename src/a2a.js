@@ -7,6 +7,13 @@ function respond(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+function failure(res, code, detail, reason) {
+  const statuses = { 400: 'INVALID_ARGUMENT', 404: 'NOT_FOUND', 409: 'ALREADY_EXISTS', 413: 'RESOURCE_EXHAUSTED', 415: 'INVALID_ARGUMENT' };
+  const error = { code, status: statuses[code], message: detail };
+  if (reason) error.details = [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason, domain: 'a2a-protocol.org' }];
+  respond(res, code, { error });
+}
+
 function message(text, taskId, messageId, role = 'ROLE_AGENT') {
   return { messageId, taskId, contextId: taskId, role, parts: [{ text }] };
 }
@@ -24,7 +31,8 @@ function asA2aTask(task) {
   const status = { state: states[task.status], timestamp: task.updated_at };
   if (statusText) status.message = message(statusText, task.id, `${task.id}-status-${task.updated_at}`);
   const history = task.messages.map((entry, index) => message(entry.message, task.id, `${task.id}-message-${index + 1}`, entry.agent === 'worker' ? 'ROLE_AGENT' : 'ROLE_USER'));
-  const result = { id: task.id, contextId: task.id, status, history, metadata: { cancellationRequested: task.cancellation_requested } };
+  const result = { id: task.id, contextId: task.id, status, history,
+    metadata: { cancellationRequested: task.cancellation_requested, bridgeHistory: task.history } };
   if (task.result) result.artifacts = [{ artifactId: 'review-report', name: 'Review report', parts: [
     { text: task.result.summary }, { data: task.result, metadata: { mediaType: 'application/json' } },
   ] }];
@@ -61,13 +69,14 @@ export function createA2aHandler(store, project, baseUrl) {
   };
   return async (req, res) => {
     if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') return respond(res, 200, card);
-    if (req.headers['a2a-version'] !== '1.0') return respond(res, 400, { error: 'A2A-Version 1.0 is required' });
+    if (req.headers['a2a-version'] !== '1.0') return failure(res, 400, 'A2A-Version 1.0 is required', 'VERSION_NOT_SUPPORTED');
     try {
       if (req.method === 'POST' && req.url === '/message:send') {
-        if (!req.headers['content-type']?.startsWith(mediaType)) return respond(res, 415, { error: `Content-Type ${mediaType} is required` });
+        if (!req.headers['content-type']?.startsWith(mediaType)) return failure(res, 415, `Content-Type ${mediaType} is required`);
         const { input, data } = requestData(await readJson(req));
         let task;
         if (input.taskId) {
+          if (input.contextId && input.contextId !== input.taskId) throw new Error('Context ID does not match the task');
           const current = store.get(input.taskId);
           if (current.status === 'awaiting_clarification' && typeof data?.answer === 'string' && data.answer.trim()) task = store.reply(input.taskId, data.answer);
           else if (current.status === 'interrupted' && data?.operation === 'resume') task = store.resume(input.taskId);
@@ -85,11 +94,13 @@ export function createA2aHandler(store, project, baseUrl) {
       const match = /^\/tasks\/([0-9a-f-]+)(:cancel)?(?:\?.*)?$/.exec(req.url ?? '');
       if (match && req.method === 'GET' && !match[2]) return respond(res, 200, asA2aTask(store.get(match[1])));
       if (match && req.method === 'POST' && match[2]) return respond(res, 200, asA2aTask(store.cancel(match[1])));
-      return respond(res, 404, { error: 'Unknown A2A operation' });
+      return failure(res, 404, 'Unknown A2A operation');
     } catch (error) {
       const conflict = /already used/.test(error.message);
       const unknown = /Unknown task/.test(error.message);
-      return respond(res, unknown ? 404 : conflict ? 409 : 400, { error: error.message });
+      const tooLarge = /too large/.test(error.message);
+      return failure(res, unknown ? 404 : conflict ? 409 : tooLarge ? 413 : 400, error.message,
+        unknown ? 'TASK_NOT_FOUND' : undefined);
     }
   };
 }

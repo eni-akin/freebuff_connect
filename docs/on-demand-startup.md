@@ -1,0 +1,70 @@
+# On-demand local reviews
+
+Ask Codex to have Freebuff review a project's uncommitted changes. The local launcher starts a bridge on port 3999, saves the review through A2A, and starts a quiet installed Freebuff CLI turn. Codex polls for the report. A saved-report lookup starts the bridge without starting Freebuff.
+
+## Setup
+
+This release uses macOS launchd, Node.js with built-in SQLite, `/usr/bin/python3`, and an installed, authenticated Freebuff CLI. Install the repository dependencies with `npm ci`. Configure the private role credentials and the home-level `freebuff-connect` MCP entry using the [pilot runbook](pilot.md). The worker entry must point to `http://127.0.0.1:3999/mcp` and reference `BRIDGE_WORKER_AUTHORIZATION`.
+
+Register the launcher in Codex once, using absolute paths for Node and the checkout:
+
+```sh
+codex mcp add freebuff-launcher -- /absolute/path/to/node /absolute/path/to/freebuff_connect/src/launcher-mcp.js
+```
+
+Reload the MCP configuration or open a new Codex session to discover the `freebuff_connect` tool. Starting that tool server leaves the HTTP bridge and Freebuff stopped. It has no login-start registration. The launchd job is loaded only when needed, with automatic relaunch disabled, and its definition is stored outside the login startup directories.
+
+For an existing manual pilot bridge, first finish or explicitly resolve its unfinished tasks, then stop its process or manually submitted launchd job. The launcher refuses to take over an unrelated listener on port 3999. Its new per-project databases live in its private state directory. The manual pilot's database is preserved at its existing location and remains usable with the manual bridge runbook.
+
+## Project approval
+
+Codex calls `inspect` with the project path. Show the user the canonical path, worker command, and launch configuration or changes before calling `approve` with the returned fingerprint. Approval persists across launcher and bridge restarts. Ordinary source edits keep it valid. Moving the project or changing the worker executable, installed Freebuff binary, or agent/MCP launch definitions requires fresh approval. Skill caches and the skill lock file are excluded from the launch fingerprint.
+
+Private bearer credentials are loaded from the user's existing credential file. Worker processes receive the worker credential. The launcher reads the coordinator credential itself. Approval authorizes inspection-only reviews. Commands affecting a repository and file edits still require separately authorized work.
+
+## Operations
+
+The `freebuff_connect` tool takes an `operation` and a `project`. Its descriptions guide Codex through these operations:
+
+| Operation | Behavior |
+| --- | --- |
+| `inspect` | Show approval and launch configuration without starting the bridge. |
+| `approve` | Save the inspected fingerprint after user approval. |
+| `delegate` | Start or reuse the project bridge, submit a review, and make the worker available. Supply a stable `requestId`, a `title`, and optional `instructions`. |
+| `report` | Retrieve the A2A task and report by `taskId`. A cold lookup starts only the bridge. |
+| `status` | Inspect task states and worker launch errors. This can start the bridge. |
+| `logs` | Show the recent worker output and its private log location. Call repeatedly to observe progress. |
+| `pause` | Persistently hold new claims while the active review finishes. |
+| `unpause` | Enable pickup of queued work for an approved project. |
+| `revoke` | Remove execution approval, cancel queued reviews, and request cancellation of claimed work. Reports remain readable. |
+| `cancel` | Cancel or request cancellation of a specified task. |
+| `reply` | Send an `answer` to the specified task's clarification request. |
+| `retry` | Retry worker startup for saved queued work after a launch failure. |
+| `resume` | Explicitly requeue the specified interrupted task and make the worker available. |
+| `stop` | Stop an idle bridge. Unfinished work must be resolved first. |
+
+If submission loses its response, repeat the same `requestId` and content to recover the original task. Startup retries once if the worker fails before pickup. After two failures, `status` shows the error and saved task IDs. Explicit `retry` tries again without creating another review. A claimed task interrupted by worker failure or bridge restart requires `resume`.
+
+One project uses port 3999 at a time. An idle bridge switches immediately to another approved project, using its own saved database. When the current project has unfinished work, Codex receives `PROJECT_BUSY` and asks how to proceed. Reports, status, pause, cancellation, and revocation remain accessible when a project's launch configuration has changed.
+
+The worker is stopped after the queue drains. The bridge shuts down after ten idle minutes. Pending clarification, interrupted work, held queued reviews, and pending cancellation keep it available. Reading a report refreshes the idle timer. Paused and revoked states persist. Reapproving a revoked project permits fresh reviews and preserves canceled task records.
+
+An unsupported request, such as asking the launcher to fix files, returns a capability explanation before startup. Codex offers a review and waits for acceptance before submitting one.
+
+## Direct launcher command
+
+The same interface is available as one JSON request on standard input:
+
+```sh
+npm run --silent launcher <<'JSON'
+{"operation":"delegate","project":"/absolute/path/to/project","requestId":"review-1","title":"Review changes"}
+JSON
+```
+
+The output is a JSON result or error. Use `inspect` and `approve` first for a new project. `report`, `reply`, `resume`, and `cancel` require a task UUID.
+
+## Validation boundary
+
+Automated tests invoke the launcher through its command or stdio MCP interface and observe the public bridge behavior. A process fixture speaks the same MCP contract as Freebuff to exercise simultaneous cold submissions, retries, failure recovery, report lookup, clarification, project switching, pause, and revocation. These tests use short idle timers.
+
+Live acceptance uses installed Freebuff and the default ten-minute timer. The terminal adapter runs the installed interactive CLI in a private pseudo-terminal. Its behavior must be rechecked after changing the installed worker version. The bridge compares the review's input with project state at completion. Enforcement of host permissions remains tracked in issue #7.

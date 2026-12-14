@@ -4,7 +4,9 @@ Connect Codex and a terminal-based Freebuff agent through a local MCP task bridg
 
 ## Project status
 
-The local MCP task exchange, recovery tools, and A2A review interface are implemented. Installed-client A2A acceptance is still pending.
+The local MCP task exchange, recovery tools, and A2A review interface have passed installed-client acceptance. On-demand local startup is available through a Codex launcher tool.
+
+See [on-demand startup](docs/on-demand-startup.md) to delegate reviews from Codex with the bridge and Freebuff stopped, retrieve saved reports, and manage project approval.
 
 ## Run the bridge
 

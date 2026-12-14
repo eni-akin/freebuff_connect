@@ -8,7 +8,8 @@
   },
   "scripts": {
     "test": "node --test",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "launcher": "node src/launcher.js"
   },
   "keywords": [],
   "author": "",

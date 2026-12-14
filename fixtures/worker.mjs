@@ -1,7 +1,7 @@
 // Process-boundary fixture using the same public MCP contract as the installed CLI.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import readline from 'node:readline';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 const input = readline.createInterface({ input: process.stdin });
 console.log('Enter a coding task');
@@ -10,7 +10,9 @@ const marker = path.join(process.cwd(), '.git', 'worker-attempts');
 let attempts = 0;
 try { attempts = Number(await readFile(marker, 'utf8')); } catch {}
 await writeFile(marker, String(attempts + 1));
-if (process.argv.includes('--fail-always') || (process.argv.includes('--fail-once') && attempts === 0)) process.exit(1);
+let allow = false;
+try { await access(path.join(process.cwd(), '.git', 'allow-worker')); allow = true; } catch {}
+if ((process.argv.includes('--fail-always') && !allow) || (process.argv.includes('--fail-once') && attempts === 0)) process.exit(1);
 const client = new Client({ name: 'worker-fixture', version: '1.0.0' });
 await client.connect(new StreamableHTTPClientTransport(new URL(process.env.BRIDGE_MCP_URL), { requestInit: { headers: { Authorization: process.env.BRIDGE_WORKER_AUTHORIZATION } } }));
 async function call(name, args) {

@@ -9,6 +9,16 @@ import { createServer } from 'node:net';
 
 const exec = promisify(execFile);
 const launcher = path.resolve('src/launcher.js');
+async function waitFor(f, predicate, seconds = 35) {
+  let status;
+  const deadline = Date.now() + seconds * 1000;
+  while (Date.now() < deadline) {
+    status = await f.run('status');
+    if (predicate(status)) return status;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  assert.fail(JSON.stringify(status));
+}
 
 async function fixture(t) {
   const dir = await mkdtemp(path.join(tmpdir(), 'freebuff-launcher-'));
@@ -119,4 +129,58 @@ test('pause and revoke survive bridge restarts and reapproval permits fresh work
   assert.ok(fresh.task?.id, JSON.stringify(fresh));
   assert.notEqual(fresh.task.id, held.task.id);
   await f.run('cancel', { taskId: fresh.task.id });
+});
+
+test('two failed launches remain queued until retry and claimed crashes require resume', async (t) => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs'), '--fail-always'] });
+  const queued = await f.run('delegate', { requestId: 'failed', title: 'Failed startup' });
+  const failed = await waitFor(f, s => s.launchFailures === 2 && !s.workerRunning);
+  assert.equal(failed.tasks[0].id, queued.task.id);
+  assert.equal(failed.tasks[0].status, 'queued');
+  assert.match(failed.workerError, /before claiming/);
+  await writeFile(path.join(f.project, '.git', 'allow-worker'), 'retry permitted');
+  await f.run('retry');
+  await waitFor(f, s => s.tasks[0].status === 'completed');
+  await f.run('stop');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await rm(path.join(f.project, '.git', 'worker-attempts'));
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs'), '--crash-once'] });
+  const claimed = await f.run('delegate', { requestId: 'crashed', title: 'Crashed review' });
+  const interrupted = await waitFor(f, s => s.tasks.some(task => task.id === claimed.task.id && task.status === 'interrupted'));
+  assert.match(interrupted.workerError, /Explicit resume/);
+  assert.equal((await f.run('report', { taskId: claimed.task.id })).status.state, 'TASK_STATE_INPUT_REQUIRED');
+  await f.run('resume', { taskId: claimed.task.id });
+  await waitFor(f, s => s.tasks.some(task => task.id === claimed.task.id && task.status === 'completed'));
+});
+
+test('clarification keeps the bridge alive and an answer continues the worker', async (t) => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs'), '--clarify'] });
+  const submitted = await f.run('delegate', { requestId: 'clarification', title: 'Question review' });
+  await waitFor(f, s => s.tasks[0].status === 'awaiting_clarification');
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  assert.equal((await f.run('inspect')).bridgeRunning, true);
+  await f.run('reply', { taskId: submitted.task.id, answer: 'Focus on arithmetic' });
+  await waitFor(f, s => s.tasks[0].status === 'completed');
+});
+
+test('an idle bridge switches projects and unfinished work prevents a switch', async (t) => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs')] });
+  const other = path.join(f.dir, 'other');
+  await mkdir(other);
+  await exec('git', ['init', '-q', other]);
+  const preview = await f.run('inspect', { project: other, worker: { command: process.execPath, args: [path.resolve('fixtures/worker.mjs')] } });
+  await f.run('approve', { project: other, fingerprint: preview.fingerprint, worker: preview.worker });
+  await f.run('pause');
+  const held = await f.run('delegate', { requestId: 'hold', title: 'Held review' });
+  assert.equal((await f.run('status', { project: other })).code, 'PROJECT_BUSY');
+  await f.run('cancel', { taskId: held.task.id });
+  const switched = await f.run('status', { project: other });
+  assert.equal(switched.project, other);
+  assert.equal(switched.workerRunning, false);
+  await f.run('stop', { project: other });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal((await f.run('status')).pickupMode, 'paused');
 });

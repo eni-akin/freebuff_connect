@@ -33,15 +33,26 @@ export async function projectConfig(project, worker) {
   worker ??= saved?.worker ?? { command: execFileSync('/usr/bin/which', ['freebuff'], { encoding: 'utf8' }).trim(), args: [] };
   if (typeof worker.command !== 'string' || !path.isAbsolute(worker.command) || !Array.isArray(worker.args) || worker.args.some(arg => typeof arg !== 'string')) throw new Error('Worker needs an absolute command and string args');
   const files = [];
+  const visited = new Set();
   async function collect(file) {
     try {
       const info = await stat(file);
       if (info.isDirectory()) {
+        const target = await realpath(file);
+        if (visited.has(target)) return;
+        visited.add(target);
         for (const entry of (await readdir(file)).sort()) await collect(path.join(file, entry));
       } else if (info.isFile()) files.push({ file, hash: createHash('sha256').update(await readFile(file)).digest('hex') });
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   await collect(worker.command);
+  // The installed wrapper delegates to these files; a binary update changes approval too.
+  if (path.basename(worker.command) === 'freebuff') {
+    const packageDirectory = path.dirname(await realpath(worker.command));
+    await collect(path.join(packageDirectory, 'launcher.js'));
+    await collect(path.join(packageDirectory, 'package.json'));
+    await collect(path.join(process.env.FREEBUFF_CONFIG_DIR || path.join(homedir(), '.config/manicode'), 'freebuff'));
+  }
   for (const arg of worker.args) if (path.isAbsolute(arg)) await collect(arg);
   let parent = project;
   while (true) {
@@ -52,7 +63,10 @@ export async function projectConfig(project, worker) {
   }
   if (!project.startsWith(homedir() + path.sep)) await collect(path.join(homedir(), '.agents'));
   const fingerprint = createHash('sha256').update(JSON.stringify({ project, worker, files })).digest('hex');
-  return { project, directory, worker, files, fingerprint, approved: saved?.fingerprint === fingerprint && !saved.revoked, saved };
+  const previous = new Map((saved?.files ?? []).map(file => [file.file, file.hash]));
+  const current = new Map(files.map(file => [file.file, file.hash]));
+  const changes = [...new Set([...previous.keys(), ...current.keys()])].filter(file => previous.get(file) !== current.get(file));
+  return { project, directory, worker, files, changes, fingerprint, approved: saved?.fingerprint === fingerprint && !saved.revoked, saved };
 }
 
 export async function credentials() {

@@ -77,23 +77,22 @@ async function ensureBridge(config) {
   throw new Error('Bridge failed to become ready. Inspect the project bridge.err log.');
 }
 
-export async function launch(request) {
+async function launchUnlocked(request) {
   if (!['inspect', 'approve', 'delegate', 'report', 'status', 'pause', 'unpause', 'revoke', 'retry', 'resume', 'reply', 'cancel', 'logs', 'stop'].includes(request.operation)) {
     return { code: 'UNSUPPORTED_OPERATION', error: 'Only inspection reviews are available. Offer a review and wait for acceptance before delegating.' };
   }
   const config = await projectConfig(request.project, request.worker);
   const active = await readJson(path.join(stateRoot, 'active.json'));
   const bridgeRunning = active?.project === config.project && processAlive(active.pid);
-  if (request.operation === 'inspect') return { project: config.project, fingerprint: config.fingerprint, approved: config.approved, worker: config.worker, launchFiles: config.files, bridgeRunning };
+  if (request.operation === 'inspect') return { project: config.project, fingerprint: config.fingerprint, approved: config.approved, worker: config.worker, previousWorker: config.saved?.worker, changedLaunchFiles: config.changes, launchFiles: config.files, bridgeRunning };
   if (request.operation === 'approve') {
     if (request.fingerprint !== config.fingerprint) return { code: 'APPROVAL_REQUIRED', error: 'Inspect and approve the current launch fingerprint' };
-    await saveJson(path.join(config.directory, 'approval.json'), { project: config.project, worker: config.worker, fingerprint: config.fingerprint, approvedAt: new Date().toISOString() });
+    await saveJson(path.join(config.directory, 'approval.json'), { project: config.project, worker: config.worker, files: config.files, fingerprint: config.fingerprint, approvedAt: new Date().toISOString() });
     if (bridgeRunning) await api(active, '/local/action', { operation: 'unpause' });
     return { project: config.project, approved: true };
   }
   if (!config.approved && !['report', 'status', 'logs', 'revoke', 'stop', 'cancel'].includes(request.operation)) return { code: 'APPROVAL_REQUIRED', error: 'Inspect the project and approve its current launch configuration', fingerprint: config.fingerprint };
   if (request.operation === 'delegate' && (typeof request.requestId !== 'string' || !request.requestId || typeof request.title !== 'string' || !request.title.trim())) throw new Error('A stable requestId and review title are required');
-  return locked(async () => {
     if (request.operation === 'revoke') {
       await saveJson(path.join(config.directory, 'approval.json'), { ...(config.saved ?? {}), project: config.project, worker: config.worker, revoked: true });
     }
@@ -111,16 +110,19 @@ export async function launch(request) {
     }
     if (request.operation === 'cancel') return api(running, `/tasks/${request.taskId}:cancel`, {});
     if (['resume', 'reply'].includes(request.operation)) {
-      return api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume' } : { answer: request.answer } }] } });
+      const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume' } : { answer: request.answer } }] } });
+      if (request.operation === 'resume') await api(running, '/local/action', { operation: 'retry' });
+      return result;
     }
     return api(running, '/local/action', { operation: request.operation });
-  });
 }
+
+export async function launch(request) { return locked(() => launchUnlocked(request)); }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     let input = '';
     for await (const chunk of process.stdin) input += chunk;
     console.log(JSON.stringify(await launch(JSON.parse(input))));
-  } catch (error) { console.log(JSON.stringify({ code: 'LAUNCHER_ERROR', error: error.message })); }
+  } catch (error) { console.log(JSON.stringify({ code: error.code ?? 'LAUNCHER_ERROR', error: error.message })); }
 }

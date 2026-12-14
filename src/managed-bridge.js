@@ -125,7 +125,7 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
         if (store.list().some(task => ['active', 'awaiting_clarification'].includes(task.status))) return;
         const current = await projectConfig(config.project);
         if (!current.approved || current.fingerprint !== config.fingerprint) {
-          store.setPickupMode(current.saved?.revoked ? 'revoked' : 'paused');
+          if (current.saved?.revoked) store.setPickupMode('revoked');
           throw new Error('Launch approval changed. Inspect and approve before claiming new work.');
         }
       },

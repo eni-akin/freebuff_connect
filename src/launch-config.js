@@ -44,7 +44,7 @@ export async function projectConfig(project, worker) {
         if (visited.has(target)) return;
         visited.add(target);
         for (const entry of (await readdir(file)).sort()) await collect(path.join(file, entry));
-      } else if (info.isFile()) files.push({ file, hash: createHash('sha256').update(await readFile(file)).digest('hex') });
+      } else if (info.isFile()) files.push({ file, target: await realpath(file), hash: createHash('sha256').update(await readFile(file)).digest('hex') });
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   async function collectAgents(directory) {
@@ -73,8 +73,8 @@ export async function projectConfig(project, worker) {
   }
   if (!project.startsWith(homedir() + path.sep)) await collectAgents(path.join(homedir(), '.agents'));
   const fingerprint = createHash('sha256').update(JSON.stringify({ project, worker, files })).digest('hex');
-  const previous = new Map((saved?.files ?? []).map(file => [file.file, file.hash]));
-  const current = new Map(files.map(file => [file.file, file.hash]));
+  const previous = new Map((saved?.files ?? []).map(file => [file.file, JSON.stringify([file.hash, file.target])]));
+  const current = new Map(files.map(file => [file.file, JSON.stringify([file.hash, file.target])]));
   const changes = [...new Set([...previous.keys(), ...current.keys()])].filter(file => previous.get(file) !== current.get(file));
   return { project, directory, worker, files, changes, fingerprint, approved: saved?.fingerprint === fingerprint && !saved.revoked, saved };
 }

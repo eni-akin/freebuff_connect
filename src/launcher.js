@@ -123,25 +123,25 @@ async function launchUnlocked(request) {
   if (block && ['delegate', 'retry', 'resume', 'unpause'].includes(request.operation)) return { code: 'PROVIDER_BLOCKED', error: block.reason };
   if (request.operation === 'delegate' && (typeof request.requestId !== 'string' || !request.requestId || typeof request.title !== 'string' || !request.title.trim())) throw new Error('A stable requestId and review title are required');
   if (request.operation === 'revoke') {
-      await saveJson(path.join(config.directory, 'approval.json'), { ...(config.saved ?? {}), project: config.project, worker: config.worker, revoked: true });
+    await saveJson(path.join(config.directory, 'approval.json'), { ...(config.saved ?? {}), project: config.project, worker: config.worker, revoked: true });
   }
   const running = await ensureBridge(config, ['report', 'status', 'logs', 'pause', 'revoke', 'stop', 'cancel'].includes(request.operation));
   if (request.operation === 'delegate') {
-      const result = await api(running, '/message:send', { message: { messageId: request.requestId, role: 'ROLE_USER', parts: [{ data: { operation: 'review', project: config.project, title: request.title, ...(request.instructions === undefined ? {} : { instructions: request.instructions }) } }] } });
-      return { ...result, project: config.project, bridgeRunning: true };
+    const result = await api(running, '/message:send', { message: { messageId: request.requestId, role: 'ROLE_USER', parts: [{ data: { operation: 'review', project: config.project, title: request.title, ...(request.instructions === undefined ? {} : { instructions: request.instructions }) } }] } });
+    return { ...result, project: config.project, bridgeRunning: true };
   }
   if (request.operation === 'report') return api(running, `/tasks/${request.taskId}`);
   if (request.operation === 'status') return api(running, '/local/status');
   if (request.operation === 'logs') {
-      let text = '';
-      try { text = await readFile(path.join(config.directory, 'worker.log'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      return { project: config.project, log: path.join(config.directory, 'worker.log'), output: text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').slice(-12000) };
+    let text = '';
+    try { text = await readFile(path.join(config.directory, 'worker.log'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return { project: config.project, log: path.join(config.directory, 'worker.log'), output: text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').slice(-12000) };
   }
   if (request.operation === 'cancel') return api(running, `/tasks/${request.taskId}:cancel`, {});
   if (['resume', 'reply'].includes(request.operation)) {
-      const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume' } : { answer: request.answer } }] } });
-      if (request.operation === 'resume') await api(running, '/local/action', { operation: 'retry' });
-      return result;
+    const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume' } : { answer: request.answer } }] } });
+    if (request.operation === 'resume') await api(running, '/local/action', { operation: 'retry' });
+    return result;
   }
   return api(running, '/local/action', { operation: request.operation });
 }

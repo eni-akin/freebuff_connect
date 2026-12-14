@@ -2,6 +2,8 @@
 
 Ask Codex to have Freebuff review a project's uncommitted changes. The local launcher starts a bridge on port 3999, saves the review through A2A, and starts a quiet installed Freebuff CLI turn. Codex polls for the report. A saved-report lookup starts the bridge without starting Freebuff.
 
+**Live unattended execution is currently blocked.** During final acceptance, Freebuff's free mode refused a programmatically launched CLI request and reported an account strike. Automatic retries were stopped. A persisted provider refusal guard now blocks execution across projects using the same credential profile. The account needs a provider-supported programmatic worker mode before unattended execution can be accepted. Earlier successful live turns do not establish that this usage is permitted or consistently available. Saved reports and task controls remain accessible.
+
 ## Setup
 
 This release uses macOS launchd, Node.js with built-in SQLite, `/usr/bin/python3`, and an installed, authenticated Freebuff CLI. Install the repository dependencies with `npm ci`. Configure the private role credentials and the home-level `freebuff-connect` MCP entry using the [pilot runbook](pilot.md). The worker entry must point to `http://127.0.0.1:3999/mcp` and reference `BRIDGE_WORKER_AUTHORIZATION`.

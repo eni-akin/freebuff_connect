@@ -6,6 +6,8 @@ Connect Codex and a terminal-based Freebuff agent through a local MCP task bridg
 
 The local MCP task exchange, recovery tools, and A2A review interface have passed installed-client acceptance. On-demand local startup is available through a Codex launcher tool.
 
+The on-demand worker's final live acceptance is blocked by a Freebuff free-mode refusal of programmatic execution. The launcher detects and persists this refusal to prevent repeated attempts. Review the [startup status and operating guide](docs/on-demand-startup.md) before using it.
+
 See [on-demand startup](docs/on-demand-startup.md) to delegate reviews from Codex with the bridge and Freebuff stopped, retrieve saved reports, and manage project approval.
 
 ## Run the bridge

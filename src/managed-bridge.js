@@ -81,7 +81,10 @@ function launchWorker(store) {
   child.on('error', error => { workerError = error.message; });
   child.on('close', () => {
     worker = null;
-    if (providerBlock) { workerError = providerBlock.reason; failures = 2; return; }
+    if (providerBlock) {
+      if (!closing) store.interrupt();
+      workerError = providerBlock.reason; failures = 2; return;
+    }
     if (!closing && store.list().some(task => ['active', 'awaiting_clarification'].includes(task.status))) {
       store.interrupt();
       workerError = 'Worker stopped after claiming work. Explicit resume is required.';

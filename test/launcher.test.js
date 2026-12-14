@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -66,6 +66,20 @@ test('project approval survives source edits and detects changed launch configur
   await writeFile(path.join(f.project, '.agents', 'mcp.json'), '{}');
   assert.equal((await f.run('inspect')).approved, false);
   assert.equal((await f.run('delegate', { requestId: 'one', title: 'Review' })).code, 'APPROVAL_REQUIRED');
+});
+
+test('changing an approved worker symlink target requires fresh approval', async t => {
+  const f = await fixture(t);
+  const first = path.join(f.dir, 'worker-one');
+  const second = path.join(f.dir, 'worker-two');
+  const command = path.join(f.dir, 'worker');
+  await writeFile(first, '#!/bin/sh\nexit 0\n');
+  await writeFile(second, '#!/bin/sh\nexit 0\n');
+  await symlink(first, command);
+  await f.approve({ command, args: [] });
+  await rm(command);
+  await symlink(second, command);
+  assert.equal((await f.run('inspect')).approved, false);
 });
 
 test('cold delegations share one startup and reports survive idle shutdown without a worker', async (t) => {
@@ -206,6 +220,12 @@ test('a provider refusal blocks automatic and explicit launch retries across bri
   assert.equal(blocked.tasks[0].status, 'queued');
   assert.equal((await f.run('retry')).code, 'PROVIDER_BLOCKED');
   assert.equal((await f.run('delegate', { requestId: 'no-retry', title: 'No retry' })).code, 'PROVIDER_BLOCKED');
+  const other = path.join(f.dir, 'other');
+  await mkdir(other);
+  await exec('git', ['init', '-q', other]);
+  const inspected = await f.run('inspect', { project: other, worker: { command: process.execPath, args: [path.resolve('fixtures/worker.mjs')] } });
+  await f.run('approve', { project: other, worker: inspected.worker, fingerprint: inspected.fingerprint });
+  assert.equal((await f.run('delegate', { project: other, requestId: 'other-project', title: 'Other review' })).code, 'PROVIDER_BLOCKED');
   await f.run('cancel', { taskId: review.task.id });
   await f.run('stop');
   await new Promise(resolve => setTimeout(resolve, 300));

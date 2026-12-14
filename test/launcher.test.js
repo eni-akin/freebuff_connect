@@ -1,6 +1,7 @@
 import test from 'node:test';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile, realpath, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, readFile, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -34,7 +35,7 @@ async function fixture(t) {
   await new Promise(resolve => server.close(resolve));
   async function run(operation, fields = {}) {
     const child = exec(process.execPath, [launcher], { env: { ...process.env, FREEBUFF_CONNECT_STATE: path.join(dir, 'state'), FREEBUFF_CONNECT_PORT: String(port), FREEBUFF_CONNECT_IDLE_MS: '1500', FREEBUFF_CONNECT_CREDENTIALS: credentialsFile } });
-    child.child.stdin.end(JSON.stringify({ operation, project, ...fields }));
+    child.child.stdin.end(JSON.stringify({ operation, project, executionMode: 'automatic', ...fields }));
     const { stdout } = await child;
     return JSON.parse(stdout);
   }
@@ -237,4 +238,76 @@ test('a provider refusal blocks automatic and explicit launch retries across bri
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.ok((await f.run('status')).providerBlock);
   assert.equal((await f.run('status')).workerRunning, false);
+});
+
+
+test('manual delegation preserves the provider guard, returns executable instructions, and claims only the selected task', async t => {
+  const f = await fixture(t);
+  const stub = path.join(f.dir, "human's terminal.mjs");
+  const marker = path.join(f.dir, 'terminal-result.json');
+  await writeFile(stub, `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ args: process.argv.slice(2), authorized: process.env.BRIDGE_WORKER_AUTHORIZATION === 'Bearer fixture-worker', coordinator: Boolean(process.env.BRIDGE_COORDINATOR_TOKEN) }));`);
+  await f.approve({ command: process.execPath, args: [stub] });
+  const guardFile = path.join(f.dir, 'worker-execution-block.json');
+  const guard = JSON.stringify({ reason: 'Provider refused automatic execution' });
+  await writeFile(guardFile, guard);
+  const manual = (operation, fields = {}) => f.run(operation, { executionMode: 'manual', ...fields });
+  const one = await manual('delegate', { requestId: 'manual-one', title: 'First review' });
+  const two = await manual('delegate', { requestId: 'manual-two', title: 'Second review' });
+  const again = await manual('delegate', { requestId: 'manual-two', title: 'Second review' });
+  assert.equal(again.task.id, two.task.id);
+  assert.equal(two.handoff.taskId, two.task.id);
+  assert.match(two.handoff.prompt, new RegExp(two.task.id));
+  assert.match(two.handoff.prompt, /end this turn/);
+  assert.equal((await manual('handoff', { taskId: two.task.id })).terminalCommand, two.handoff.terminalCommand);
+  // Execute only a local stand-in to verify quoting and credential setup.
+  await exec('/bin/sh', ['-c', two.handoff.terminalCommand]);
+  const terminal = JSON.parse(await readFile(marker, 'utf8'));
+  assert.deepEqual(terminal, { args: ['--cwd', await realpath(f.project)], authorized: true, coordinator: false });
+  await new Promise(resolve => setTimeout(resolve, 700));
+  const status = await manual('status');
+  assert.equal(status.executionMode, 'manual');
+  assert.equal(status.workerRunning, false);
+  assert.equal(status.launchFailures, 2);
+  assert.ok(status.tasks.every(task => task.status === 'queued'));
+  assert.equal((await f.run('delegate', { requestId: 'blocked', title: 'Blocked' })).code, 'PROVIDER_BLOCKED');
+  const client = new Client({ name: 'human-review-fixture', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${f.port}/mcp`), { requestInit: { headers: { Authorization: 'Bearer fixture-worker' } } }));
+  t.after(() => client.close());
+  async function call(name, args) { return client.callTool({ name, arguments: args }); }
+  await call('confirm_project', { agent: 'worker', project_path: await realpath(f.project) });
+  assert.equal((await call('receive_task', {})).isError, true);
+  const claimed = JSON.parse((await call('receive_task', { task_id: two.task.id })).content[0].text);
+  assert.equal(claimed.id, two.task.id);
+  assert.equal((await call('receive_task', { task_id: one.task.id })).isError, true);
+  assert.equal(JSON.parse((await call('receive_task', { task_id: two.task.id })).content[0].text).id, two.task.id);
+  const complete = await call('complete_task', { task_id: two.task.id, result: { summary: 'Human-started fixture review', findings: [], checks: [], unverified: [], reviewed_files: claimed.review_input.changes.map(change => change.path) } });
+  assert.ok(!complete.isError, JSON.stringify(complete));
+  assert.equal((await manual('report', { taskId: two.task.id })).status.state, 'TASK_STATE_COMPLETED');
+  assert.equal((await manual('status')).tasks.find(task => task.id === one.task.id).status, 'queued');
+  assert.equal((await call('receive_task', {})).isError, true);
+  await manual('cancel', { taskId: one.task.id });
+  await manual('stop');
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const report = await manual('report', { taskId: two.task.id });
+  assert.equal(report.status.state, 'TASK_STATE_COMPLETED');
+  assert.equal((await manual('status')).workerRunning, false);
+  assert.equal(await readFile(guardFile, 'utf8'), guard);
+});
+
+
+test('manual mode never launches an approved worker even without a provider block', async t => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs')] });
+  const queued = await f.run('delegate', { executionMode: 'manual', requestId: 'manual', title: 'User starts this review' });
+  assert.ok(queued.handoff, JSON.stringify(queued));
+  await f.run('unpause', { executionMode: 'manual' });
+  await f.run('retry', { executionMode: 'manual' });
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  const status = await f.run('status');
+  assert.equal(status.executionMode, 'manual');
+  assert.equal(status.workerRunning, false);
+  assert.equal(status.launchFailures, 0);
+  assert.equal(status.tasks[0].status, 'queued');
+  await assert.rejects(readFile(path.join(f.project, '.git', 'worker-attempts')), { code: 'ENOENT' });
 });

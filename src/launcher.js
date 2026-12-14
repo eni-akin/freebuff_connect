@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { stateRoot, projectConfig, readJson, saveJson, processAlive, credentials, delay } from './launch-config.js';
+import { stateRoot, projectConfig, providerBlockFile, readJson, saveJson, processAlive, credentials, delay } from './launch-config.js';
 
 async function locked(fn) {
   await mkdir(stateRoot, { recursive: true, mode: 0o700 });
@@ -119,8 +119,8 @@ async function launchUnlocked(request) {
     return { project: config.project, approved: true };
   }
   if (!config.approved && !['report', 'status', 'logs', 'pause', 'revoke', 'stop', 'cancel'].includes(request.operation)) return { code: 'APPROVAL_REQUIRED', error: 'Inspect the project and approve its current launch configuration', fingerprint: config.fingerprint };
-  const block = await readJson(path.join(config.directory, 'provider-block.json'));
-  if (block?.fingerprint === config.fingerprint && ['delegate', 'retry', 'resume', 'unpause'].includes(request.operation)) return { code: 'PROVIDER_BLOCKED', error: block.reason };
+  const block = await readJson(providerBlockFile()) ?? await readJson(path.join(config.directory, 'provider-block.json'));
+  if (block && ['delegate', 'retry', 'resume', 'unpause'].includes(request.operation)) return { code: 'PROVIDER_BLOCKED', error: block.reason };
   if (request.operation === 'delegate' && (typeof request.requestId !== 'string' || !request.requestId || typeof request.title !== 'string' || !request.title.trim())) throw new Error('A stable requestId and review title are required');
   if (request.operation === 'revoke') {
       await saveJson(path.join(config.directory, 'approval.json'), { ...(config.saved ?? {}), project: config.project, worker: config.worker, revoked: true });

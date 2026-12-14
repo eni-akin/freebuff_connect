@@ -6,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 
 export const stateRoot = path.resolve(process.env.FREEBUFF_CONNECT_STATE || path.join(homedir(), '.local/state/freebuff-connect/launcher'));
 export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+export function credentialFile() { return process.env.FREEBUFF_CONNECT_CREDENTIALS || path.join(homedir(), '.config/freebuff-connect/tokens.env'); }
+export function providerBlockFile() { return path.join(path.dirname(credentialFile()), 'worker-execution-block.json'); }
 
 export async function readJson(file, fallback = null) {
   try { return JSON.parse(await readFile(file, 'utf8')); }
@@ -78,7 +80,7 @@ export async function projectConfig(project, worker) {
 }
 
 export async function credentials() {
-  const file = process.env.FREEBUFF_CONNECT_CREDENTIALS || path.join(homedir(), '.config/freebuff-connect/tokens.env');
+  const file = credentialFile();
   const text = await readFile(file, 'utf8');
   const result = {};
   for (const name of ['BRIDGE_COORDINATOR_TOKEN', 'BRIDGE_WORKER_TOKEN']) {

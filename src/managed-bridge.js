@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { startBridge } from './server.js';
-import { credentials, projectConfig, readJson, saveJson, stateRoot } from './launch-config.js';
+import { credentials, projectConfig, providerBlockFile, readJson, saveJson, stateRoot } from './launch-config.js';
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
 const tokens = await credentials();
@@ -20,8 +20,7 @@ let closing = false;
 let timer;
 let executionEnabled = false;
 const blockFile = path.join(config.directory, 'provider-block.json');
-let providerBlock = await readJson(blockFile);
-if (providerBlock?.fingerprint !== config.fingerprint) providerBlock = null;
+let providerBlock = await readJson(providerBlockFile()) ?? await readJson(blockFile);
 if (providerBlock) { workerError = providerBlock.reason; failures = 2; }
 
 async function shutdown() {
@@ -76,7 +75,7 @@ function launchWorker(store) {
       providerBlock = { fingerprint: config.fingerprint, reason, observedAt: new Date().toISOString() };
       workerError = reason;
       failures = 2;
-      void saveJson(blockFile, providerBlock).then(() => stopWorker()).catch(error => { workerError = error.message; });
+      void Promise.all([saveJson(blockFile, providerBlock), saveJson(providerBlockFile(), providerBlock)]).then(() => stopWorker()).catch(error => { workerError = error.message; });
     }
   });
   child.on('error', error => { workerError = error.message; });

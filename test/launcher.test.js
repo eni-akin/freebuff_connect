@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:net';
+import { createHash } from 'node:crypto';
 
 const exec = promisify(execFile);
 const launcher = path.resolve('src/launcher.js');
@@ -38,13 +39,18 @@ async function fixture(t) {
     return JSON.parse(stdout);
   }
   t.after(async () => {
-    const inspected = await run('inspect');
-    if (inspected.bridgeRunning) {
-      await run('revoke');
-      await run('stop');
-      await new Promise(resolve => setTimeout(resolve, 200));
+    try {
+      const inspected = await run('inspect');
+      if (inspected.bridgeRunning) {
+        await run('revoke');
+        await run('stop');
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    } finally {
+      const label = 'local.freebuff-connect.' + createHash('sha256').update(path.join(dir, 'state')).digest('hex').slice(0, 16);
+      try { await exec('/bin/launchctl', ['bootout', `gui/${process.getuid()}/${label}`]); } catch {}
+      await rm(dir, { recursive: true, force: true });
     }
-    await rm(dir, { recursive: true, force: true });
   });
   async function approve(worker) {
     const preview = await run('inspect', { worker });

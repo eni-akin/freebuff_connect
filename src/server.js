@@ -173,13 +173,18 @@ function createStore(db, project) {
         return task(id);
       });
     },
-    receive() {
+    receive(taskId) {
       confirmed('worker');
       return transaction(() => {
         const active = db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification') LIMIT 1").get();
-        if (active) return task(active.id);
+        if (active) {
+          if (taskId && active.id !== taskId) throw new Error('Another task is active');
+          return task(active.id);
+        }
         if (this.pickupMode() !== 'enabled') return null;
-        const next = db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
+        const next = taskId
+          ? db.prepare("SELECT id FROM tasks WHERE id = ? AND status = 'queued'").get(taskId)
+          : db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
         if (!next) return null;
         const current = task(next.id);
         if (current.kind === 'review') {
@@ -297,7 +302,7 @@ function registerTools(store, roleContext, beforeReceive = async () => {}) {
   });
   register('submit_task', 'coordinator', 'Queue a task; reuse request_id to retry safely.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions));
   register('submit_review', 'coordinator', 'Queue a read-only Git worktree review. The worker must inspect every changed file. Shell commands may inspect the project but must not affect the repository or edit files. The bridge records changed files when claimed and checks them again on completion.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions, 'review'));
-  register('receive_task', 'worker', 'Claim or recover the active task, otherwise claim the oldest queued task.', z.object({}), async () => { await beforeReceive(); return store.receive(); });
+  register('receive_task', 'worker', 'Claim or recover a specific task using task_id. Manual startup requires the task ID selected by the user. Older standalone bridges also support claiming the oldest queued task.', z.object({ task_id: z.string().uuid().optional() }), async ({ task_id }) => { await beforeReceive(task_id); return store.receive(task_id); });
   register('complete_task', 'worker', 'Submit a structured report for the active task. For reviews, include reviewed_files for every path in review_input; the bridge adds the initial snapshot and change-during-review flag.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
   register('get_task', 'either', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => {
     if (agent && agent !== roleContext.getStore()) throw new Error('Agent role does not match the connection credential');
@@ -321,7 +326,7 @@ export async function startBridge({ project, db, port = 3999, roleTokens, manage
   try { store = createStore(database, canonicalProject); }
   catch (error) { database.close(); throw error; }
   const roleContext = new AsyncLocalStorage();
-  const handler = createMcpHandler(() => registerTools(store, roleContext, async () => { await lifecycle?.authorizePickup(); }));
+  const handler = createMcpHandler(() => registerTools(store, roleContext, async taskId => { await lifecycle?.authorizePickup(taskId); }));
   const nodeHandler = toNodeHandler(handler);
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();

@@ -6,6 +6,7 @@ import { startBridge } from './server.js';
 import { credentials, projectConfig, providerBlockFile, readJson, saveJson, stateRoot } from './launch-config.js';
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
+const manual = config.executionMode === 'manual';
 const tokens = await credentials();
 const approval = await projectConfig(config.project);
 const log = path.join(config.directory, 'worker.log');
@@ -121,7 +122,7 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
         }
         lastStates = new Map(tasks.map(task => [task.id, task.status]));
         lastCancellations = new Map(tasks.map(task => [task.id, task.cancellation_requested]));
-        if (executionEnabled && !providerBlock && !worker && store.pickupMode() === 'enabled' && tasks.some(task => task.status === 'queued') && !tasks.some(task => task.status === 'interrupted') && failures < 2) {
+        if (!manual && executionEnabled && !providerBlock && !worker && store.pickupMode() === 'enabled' && tasks.some(task => task.status === 'queued') && !tasks.some(task => task.status === 'interrupted') && failures < 2) {
           if (attempted) failures++;
           if (failures < 2) {
             const current = await projectConfig(config.project);
@@ -138,7 +139,8 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
       } finally { tickRunning = false; }
     }
     return {
-      async authorizePickup() {
+      async authorizePickup(taskId) {
+        if (manual && !taskId) throw new Error('Manual reviews require the task_id selected by the user');
         if (store.list().some(task => ['active', 'awaiting_clarification'].includes(task.status))) return;
         const current = await projectConfig(config.project);
         if (!current.approved || current.fingerprint !== config.fingerprint) {
@@ -146,15 +148,15 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
           throw new Error('Launch approval changed. Inspect and approve before claiming new work.');
         }
       },
-      wake() { executionEnabled = true; },
+      wake() { if (!manual) executionEnabled = true; },
       touch() { lastActivity = Date.now(); },
-      status() { return { project: config.project, fingerprint: config.fingerprint, pid: process.pid, instance: config.instance, pickupMode: store.pickupMode(), workerRunning: Boolean(worker), workerError, providerBlock, launchFailures: failures, tasks: store.list(), log }; },
+      status() { return { project: config.project, fingerprint: config.fingerprint, executionMode: manual ? 'manual' : 'automatic', pid: process.pid, instance: config.instance, pickupMode: store.pickupMode(), workerRunning: Boolean(worker), workerError, providerBlock, launchFailures: failures, tasks: store.list(), log }; },
       async action(request) {
         if (request.operation === 'pause') store.setPickupMode('paused');
         else if (request.operation === 'unpause') { store.setPickupMode('enabled'); executionEnabled = true; }
         else if (request.operation === 'revoke') store.setPickupMode('revoked');
         else if (request.operation === 'retry') {
-          if (providerBlock) throw new Error(providerBlock.reason);
+          if (providerBlock && !manual) throw new Error(providerBlock.reason);
           if (store.list().some(task => task.status === 'interrupted')) throw new Error('Explicit resume is required for interrupted work');
           failures = 0; attempted = false; workerError = null; executionEnabled = true;
         } else if (request.operation === 'stop') {

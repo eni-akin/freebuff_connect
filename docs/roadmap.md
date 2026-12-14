@@ -4,7 +4,7 @@
 
 Completed during planning. The user confirmed public MCP tool tests plus live Codex and Freebuff acceptance runs. The [tracked specification](https://github.com/eni-akin/freebuff_connect/issues/1) carries the `ready-for-agent` label.
 
-The MCP pilot through milestone 5 is complete. The next action is milestone 6 below.
+The MCP pilot and local A2A extension through milestone 7 are complete. On-demand startup is specified in milestone 9 below. Repository-preserving enforcement remains an independent milestone.
 
 ## 2. Define contracts and establish the bridge
 
@@ -63,3 +63,11 @@ Completed in the [isolated live A2A acceptance run](a2a-acceptance.md).
 Track the [review enforcement milestone](https://github.com/eni-akin/freebuff_connect/issues/7) independently of the A2A extension. The current bridge checks project state at review completion. This later milestone will test an enforceable boundary for inspection-only commands and file reads, including commands or edits that change the project and transient changes reverted before completion.
 
 Exit condition — an installed Freebuff run on a disposable project demonstrates the stated boundary and the runbook records its guarantee.
+
+## 9. Start local reviews on demand from Codex
+
+[Issue #11](https://github.com/eni-akin/freebuff_connect/issues/11) specifies saved project approval, cold bridge and worker startup, failure recovery, idle shutdown, report-only lookup, project switching, and persistent pause/revocation controls. Tickets #12–#17 track the implementation and installed-client acceptance.
+
+The launcher and lifecycle controls are implemented and tested through public interfaces. Final unattended Freebuff acceptance is blocked by a provider refusal of programmatic free-mode CLI use. A persisted refusal guard stops repeated attempts. See the [startup guide and observed evidence](on-demand-startup.md).
+
+Exit condition — an approved, provider-supported worker completes a cold delegation from Codex, both processes stop after the idle period, and a saved report is retrieved with only the bridge starting.

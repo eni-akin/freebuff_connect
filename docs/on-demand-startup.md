@@ -70,3 +70,15 @@ The output is a JSON result or error. Use `inspect` and `approve` first for a ne
 Automated tests invoke the launcher through its command or stdio MCP interface and observe the public bridge behavior. A process fixture speaks the same MCP contract as Freebuff to exercise simultaneous cold submissions, retries, failure recovery, report lookup, clarification, project switching, pause, and revocation. These tests use short idle timers.
 
 Live acceptance uses installed Freebuff and the default ten-minute timer. The terminal adapter runs the installed interactive CLI in a private pseudo-terminal. Its behavior must be rechecked after changing the installed worker version. The bridge compares the review's input with project state at completion. Enforcement of host permissions remains tracked in issue #7.
+
+## Installed-client evidence and remaining blocker
+
+The development runs used a disposable Git project with modified `math.js` and untracked `new.js`, a separate task database, and port 3999. A stdio MCP client invoked the same `freebuff_connect` tool registered for Codex. Project approval was saved before the cold delegation.
+
+Task `b1235a7c-cfbe-4869-afbe-3a45a80fced1` completed on 2026-12-14 at 06:28:09 UTC. Installed Freebuff reported the seeded addition-to-subtraction regression at `math.js:1`, accounted for both files, and recorded `changed_during_review: false`. File hashes matched the recorded review input. A worker log was available through the launcher, and the worker stopped after completion.
+
+The later release-acceptance task `1865218c-74cd-466f-a7be-ce4d8f68dd87` remained queued because Freebuff refused the programmatically launched free-mode CLI before pickup. The refusal reported strike 1 of 5 on the account. Automatic pickup was stopped and that queued acceptance task was canceled. The refusal guard persists for the credential profile and blocks further execution attempts across projects and process restarts. Saved results and project controls remain available.
+
+The CLI's public documentation describes it as an interactive client without an initial-prompt argument or scriptable JSON mode. A provider-supported execution method is needed to complete unattended-worker acceptance. The earlier accepted turns are development observations rather than proof that unattended free-mode usage is supported. [Freebuff CLI documentation](https://docs.freebuff.page/cli/)
+
+The automated process fixture covers the worker contract and lifecycle independently of model inference. The remaining installed-worker acceptance blocker is tracked by ticket #17 under spec #11. The implementation is kept in a draft pull request until that blocker is resolved.

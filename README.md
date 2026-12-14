@@ -44,6 +44,7 @@ The response contains a task ID. Retry the same message ID and content after a l
 When the task requests clarification, send another message to `POST /message:send` with the task ID and a data part such as `{"answer":"Focus on error handling"}`. An interrupted task requires a message with that task ID and `{"operation":"resume"}`. Use `POST /tasks/{id}:cancel` to cancel. For claimed work, the returned task keeps a pending cancellation indication until the worker acknowledges it.
 
 See the [pilot runbook and observed evidence](docs/pilot.md) for client setup, waiting instructions, and limitations.
+See the [A2A acceptance run](docs/a2a-acceptance.md) for isolated client setup and live cross-interface evidence.
 
 ## Intended workflow
 

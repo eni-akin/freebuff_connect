@@ -79,6 +79,7 @@ function createStore(db, project) {
       cancellation_requested INTEGER NOT NULL DEFAULT 0,
       result_json TEXT,
       progress_json TEXT,
+      progress_history_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -106,6 +107,9 @@ function createStore(db, project) {
   }
   if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'progress_json')) {
     db.exec('ALTER TABLE tasks ADD COLUMN progress_json TEXT');
+  }
+  if (!db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'progress_history_json')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN progress_history_json TEXT');
   }
   const bound = db.prepare("SELECT value FROM metadata WHERE key = 'project'").get();
   if (bound && bound.value !== project) throw new Error(`Database is bound to ${bound.value}`);
@@ -135,6 +139,7 @@ function createStore(db, project) {
       cancellation_requested: Boolean(row.cancellation_requested),
       result: row.result_json ? JSON.parse(row.result_json) : null,
       progress: row.progress_json ? JSON.parse(row.progress_json) : null,
+      progress_history: row.progress_history_json ? JSON.parse(row.progress_history_json) : [],
       history: db.prepare('SELECT status, at FROM task_events WHERE task_id = ? ORDER BY id').all(id),
       messages: db.prepare('SELECT agent, message, at FROM task_messages WHERE task_id = ? ORDER BY id').all(id),
       created_at: row.created_at, updated_at: row.updated_at,
@@ -237,7 +242,9 @@ function createStore(db, project) {
       return transaction(() => {
         const current = task(id);
         if (current.status !== 'active' && current.status !== 'awaiting_clarification') throw new Error(`Task is ${current.status}, not available for progress`);
-        db.prepare('UPDATE tasks SET progress_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(update), now(), id);
+        const at = now();
+        const history = [...current.progress_history, { ...update, at }];
+        db.prepare('UPDATE tasks SET progress_json = ?, progress_history_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(update), JSON.stringify(history), at, id);
         return task(id);
       });
     },

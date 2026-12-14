@@ -32,7 +32,7 @@ function asA2aTask(task) {
   if (statusText) status.message = message(statusText, task.id, `${task.id}-status-${task.updated_at}`);
   const history = task.messages.map((entry, index) => message(entry.message, task.id, `${task.id}-message-${index + 1}`, entry.agent === 'worker' ? 'ROLE_AGENT' : 'ROLE_USER'));
   const result = { id: task.id, contextId: task.id, status, history,
-    metadata: { kind: task.kind, cancellationRequested: task.cancellation_requested, bridgeHistory: task.history, progress: task.progress } };
+    metadata: { kind: task.kind, cancellationRequested: task.cancellation_requested, bridgeHistory: task.history, progress: task.progress, progressHistory: task.progress_history } };
   if (task.result) result.artifacts = [{ artifactId: task.kind === 'review' ? 'review-report' : 'task-result', name: task.kind === 'review' ? 'Review report' : 'Task result', parts: [
     { text: task.result.summary }, { data: task.result, metadata: { mediaType: 'application/json' } },
   ] }];

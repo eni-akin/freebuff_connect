@@ -10,4 +10,10 @@ The worker calls `receive_task` with the selected task ID. It can call `report_p
 
 The worker completes a task with `summary`, `findings`, `checks`, and `unverified`, plus relevant `changed_files`, `commits`, `pull_requests`, `artifacts`, and `external_actions`. The A2A report identifies this as a task result. Codex verifies the requested outcome using available evidence, such as the diff, tests, PR, or deployed revision, and reports any part it cannot independently confirm. Reviews retain their existing changed-file coverage and preservation checks.
 
-The persistent provider refusal guard continues to block automatic free-mode CLI execution. Human-started tasks do not launch a managed worker. See [on-demand startup](on-demand-startup.md) for setup and the review acceptance record. End-to-end installed-client acceptance for general execution is tracked in [issue #19](https://github.com/eni-akin/freebuff_connect/issues/19).
+The persistent provider refusal guard continues to block automatic free-mode CLI execution. Human-started tasks do not launch a managed worker. See [on-demand startup](on-demand-startup.md) for setup and the review acceptance record.
+
+## Installed-client acceptance
+
+On December 14, 2026, the user started installed Freebuff and submitted the generated prompt for task `fc4738e1-c567-4a97-8508-720795ccb307`. The approved disposable project had a seeded `add()` regression. Its test failed before delegation because `add(2, 3)` returned `-1` instead of `5`.
+
+Freebuff claimed the selected task through MCP, changed `math.js` from subtraction to addition, ran the test, committed and pushed `001c89d`, and opened [draft PR #1](https://github.com/eni-akin/freebuff-connect-task-acceptance/pull/1) against `main`. Codex retrieved the A2A task result under the original ID, then independently ran `npm test` with one passing test, inspected the one-line diff, and verified the PR's base, branch, commit, draft state, and sole changed file. The disposable repository's working tree was clean after the run. This completes the installed-client execution acceptance in [issue #19](https://github.com/eni-akin/freebuff_connect/issues/19).

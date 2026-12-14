@@ -113,6 +113,8 @@ test('A2A general task carries its objective and execution result through MCP', 
   assert.equal(claimed.instructions, 'Fix the calculator and test it');
   await call(worker, 'report_progress', { task_id: id, summary: 'Fix committed', completed_actions: ['Committed abc123'], remaining: ['Open PR'] });
   assert.deepEqual((await a2a(bridge, `/tasks/${id}`)).body.metadata.progress.completed_actions, ['Committed abc123']);
+  await call(worker, 'report_progress', { task_id: id, summary: 'PR opened', completed_actions: ['Opened PR'], remaining: [] });
+  assert.deepEqual((await a2a(bridge, `/tasks/${id}`)).body.metadata.progressHistory.map(update => update.summary), ['Fix committed', 'PR opened']);
   await call(worker, 'complete_task', { task_id: id, result: {
     summary: 'Fixed calculator', findings: [], checks: ['Tests passed'], unverified: [],
     changed_files: ['calculator.js'], commits: ['abc123'], pull_requests: ['https://example.test/pr/1'],

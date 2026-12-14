@@ -93,3 +93,12 @@ The automated process fixture covers the worker contract and lifecycle independe
 The real idle/report-lookup check passed on 2026-12-14. Observation began at 06:34:00 UTC with a report-only bridge and no worker. The bridge was still present at 9 minutes 54 seconds. At 06:44:43 UTC, after 642 idle seconds, its process and port 3999 listener were stopped. Retrieving the saved report through the launcher started a new bridge with no worker. The report's structured data matched coordinator MCP `get_task`, and the reviewed files still matched the claim hashes. The temporary bridge was stopped after verification.
 
 Before manual startup was added, the automated suite passed all 26 tests. Node and Python syntax checks passed. A focused cold-start test also verified cleanup of temporary launchd registrations. The parallel review agents hit the account usage limit, so the standards and spec review was completed directly. Review fixes included one-shot launchd behavior, configuration and symlink approval checks, report-only startup, persistent project controls, and refusal-aware retry handling.
+
+
+## Human-started installed-client acceptance
+
+The manual flow passed on December 14, 2026 at 8:13 a.m. America/Indianapolis. The launcher approved a disposable Git project, started the bridge, and queued task `d69303fc-ba40-449f-9b67-730e2f0ecb91`. The user ran the generated terminal command and submitted the task-specific prompt in installed Freebuff while present.
+
+Freebuff claimed the selected ID through MCP, reviewed the modified `math.js` and untracked `greeting.js`, and completed the task. It found the seeded regression at `math.js:1`, where addition had been changed to subtraction. The verifier retrieved the report through A2A and coordinator MCP and confirmed identical structured results. Both file hashes matched their values before delegation, and the bridge recorded `changed_during_review: false`.
+
+The bridge reported manual execution mode with no managed worker process. The persistent provider refusal guard remained present. This accepts the human-started review path. Unattended execution still requires a supported provider integration. The disposable project's private `.git/manual-acceptance.json` contains the task, report, and verification results.

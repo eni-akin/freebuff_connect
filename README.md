@@ -6,7 +6,7 @@ Connect Codex and a terminal-based Freebuff agent through a local MCP task bridg
 
 The local MCP task exchange, recovery tools, and A2A review interface have passed installed-client acceptance. On-demand local startup is available through a Codex launcher tool.
 
-Delegation now starts the bridge and returns the terminal command and prompt for one task ID. You start and supervise Freebuff yourself. The persistent refusal guard continues to block programmatic CLI execution. Manual startup has local fixture coverage, with a user-supervised installed-client run still pending. Review the [startup status and operating guide](docs/on-demand-startup.md) before using it.
+Delegation now starts the bridge and returns the terminal command and prompt for one task ID. You start and supervise Freebuff yourself. The persistent refusal guard continues to block programmatic CLI execution. Manual startup has local fixture coverage and passed a user-supervised installed-client review. Review the [startup status and operating guide](docs/on-demand-startup.md) before using it.
 
 See [on-demand startup](docs/on-demand-startup.md) to delegate reviews from Codex with the bridge and Freebuff stopped, retrieve saved reports, and manage project approval.
 

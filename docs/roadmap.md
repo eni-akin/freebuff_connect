@@ -68,6 +68,6 @@ Exit condition — an installed Freebuff run on a disposable project demonstrate
 
 [Issue #11](https://github.com/eni-akin/freebuff_connect/issues/11) specifies saved project approval, cold bridge and worker startup, failure recovery, idle shutdown, report-only lookup, project switching, and persistent pause/revocation controls. Tickets #12–#17 track the implementation and installed-client acceptance.
 
-The launcher and lifecycle controls are implemented and tested through public interfaces. Final unattended Freebuff acceptance is blocked by a provider refusal of programmatic free-mode CLI use. A persisted refusal guard stops repeated attempts. See the [startup guide and observed evidence](on-demand-startup.md).
+The human-started workflow passed installed-client acceptance. Codex starts the bridge and queues a selected review. The user starts Freebuff and submits the task prompt while present. The A2A and coordinator MCP reports matched, and the reviewed files were preserved. The actual idle shutdown and bridge-only saved-report lookup were also observed. See the [startup guide and evidence](on-demand-startup.md).
 
-Exit condition — an approved, provider-supported worker completes a cold delegation from Codex, both processes stop after the idle period, and a saved report is retrieved with only the bridge starting.
+Exit condition — an approved project completes a human-started cold delegation, its report is retrieved in Codex, the bridge stops after the idle period, and saved-report lookup starts only the bridge. Unattended worker startup remains deferred until a provider-supported integration is available. General task execution is specified in [issue #19](https://github.com/eni-akin/freebuff_connect/issues/19).

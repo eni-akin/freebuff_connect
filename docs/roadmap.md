@@ -4,7 +4,7 @@
 
 Completed during planning. The user confirmed public MCP tool tests plus live Codex and Freebuff acceptance runs. The [tracked specification](https://github.com/eni-akin/freebuff_connect/issues/1) carries the `ready-for-agent` label.
 
-The MCP pilot through milestone 5 is complete. The next action is milestone 6 below.
+The MCP pilot and local A2A extension through milestone 7 are complete. On-demand startup is specified in milestone 9 below. Repository-preserving enforcement remains an independent milestone.
 
 ## 2. Define contracts and establish the bridge
 
@@ -63,3 +63,11 @@ Completed in the [isolated live A2A acceptance run](a2a-acceptance.md).
 Track the [review enforcement milestone](https://github.com/eni-akin/freebuff_connect/issues/7) independently of the A2A extension. The current bridge checks project state at review completion. This later milestone will test an enforceable boundary for inspection-only commands and file reads, including commands or edits that change the project and transient changes reverted before completion.
 
 Exit condition — an installed Freebuff run on a disposable project demonstrates the stated boundary and the runbook records its guarantee.
+
+## 9. Start local reviews on demand from Codex
+
+[Issue #11](https://github.com/eni-akin/freebuff_connect/issues/11) specifies saved project approval, cold bridge and worker startup, failure recovery, idle shutdown, report-only lookup, project switching, and persistent pause/revocation controls. Tickets #12–#17 track the implementation and installed-client acceptance.
+
+The human-started workflow passed installed-client acceptance. Codex starts the bridge and queues a selected review. The user starts Freebuff and submits the task prompt while present. The A2A and coordinator MCP reports matched, and the reviewed files were preserved. The actual idle shutdown and bridge-only saved-report lookup were also observed. See the [startup guide and evidence](on-demand-startup.md).
+
+Exit condition — an approved project completes a human-started cold delegation, its report is retrieved in Codex, the bridge stops after the idle period, and saved-report lookup starts only the bridge. Unattended worker startup remains deferred until a provider-supported integration is available. General task execution is specified in [issue #19](https://github.com/eni-akin/freebuff_connect/issues/19).

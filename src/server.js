@@ -131,6 +131,27 @@ function createStore(db, project) {
     };
   };
   return {
+    list() { return db.prepare('SELECT id FROM tasks ORDER BY created_at, rowid').all().map(row => task(row.id)); },
+    pickupMode() { return db.prepare("SELECT value FROM metadata WHERE key = 'pickup_mode'").get()?.value ?? 'enabled'; },
+    applyApproval(approvedAt) {
+      if (db.prepare("SELECT value FROM metadata WHERE key = 'applied_approval'").get()?.value !== approvedAt) {
+        if (this.pickupMode() === 'revoked') this.setPickupMode('enabled');
+        db.prepare("INSERT INTO metadata(key,value) VALUES ('applied_approval',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(approvedAt);
+      }
+    },
+    setPickupMode(mode) {
+      if (!['enabled', 'paused', 'revoked'].includes(mode)) throw new Error('Invalid pickup mode');
+      db.prepare("INSERT INTO metadata(key,value) VALUES ('pickup_mode',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(mode);
+      if (mode === 'revoked') {
+        for (const current of this.list()) {
+          if (['queued', 'active', 'awaiting_clarification', 'interrupted'].includes(current.status)) this.cancel(current.id);
+        }
+      }
+      return mode;
+    },
+    interrupt() {
+      for (const row of db.prepare("SELECT id FROM tasks WHERE status IN ('active','awaiting_clarification')").all()) record(row.id, 'interrupted');
+    },
     confirm(agent, projectPath) {
       if (projectPath !== project) throw new Error(`Project mismatch: expected ${project}`);
       db.prepare('INSERT INTO confirmations(agent, confirmed_at) VALUES (?, ?) ON CONFLICT(agent) DO UPDATE SET confirmed_at = excluded.confirmed_at').run(agent, now());
@@ -138,6 +159,7 @@ function createStore(db, project) {
     },
     submit(requestId, title, instructions, kind = 'task') {
       confirmed('coordinator');
+      if (this.pickupMode() === 'revoked') throw new Error('Project approval revoked');
       return transaction(() => {
         const existing = db.prepare('SELECT * FROM tasks WHERE request_id = ?').get(requestId);
         if (existing) {
@@ -151,12 +173,18 @@ function createStore(db, project) {
         return task(id);
       });
     },
-    receive() {
+    receive(taskId) {
       confirmed('worker');
       return transaction(() => {
         const active = db.prepare("SELECT id FROM tasks WHERE status IN ('active', 'awaiting_clarification') LIMIT 1").get();
-        if (active) return task(active.id);
-        const next = db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
+        if (active) {
+          if (taskId && active.id !== taskId) throw new Error('Another task is active');
+          return task(active.id);
+        }
+        if (this.pickupMode() !== 'enabled') return null;
+        const next = taskId
+          ? db.prepare("SELECT id FROM tasks WHERE id = ? AND status = 'queued'").get(taskId)
+          : db.prepare("SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get();
         if (!next) return null;
         const current = task(next.id);
         if (current.kind === 'review') {
@@ -259,12 +287,12 @@ function toolResponse(value) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }] };
 }
 
-function registerTools(store, roleContext) {
+function registerTools(store, roleContext, beforeReceive = async () => {}) {
   const server = new McpServer({ name: 'freebuff-task-exchange', version: '0.1.0' });
   const register = (name, role, description, inputSchema, fn) => server.registerTool(name, { description, inputSchema }, async (args) => {
     try {
       if (role !== 'either' && roleContext.getStore() !== role) throw new Error(`This tool requires the ${role} role`);
-      return toolResponse(fn(args));
+      return toolResponse(await fn(args));
     }
     catch (error) { return { content: [{ type: 'text', text: error.message }], isError: true }; }
   });
@@ -274,7 +302,7 @@ function registerTools(store, roleContext) {
   });
   register('submit_task', 'coordinator', 'Queue a task; reuse request_id to retry safely.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions));
   register('submit_review', 'coordinator', 'Queue a read-only Git worktree review. The worker must inspect every changed file. Shell commands may inspect the project but must not affect the repository or edit files. The bridge records changed files when claimed and checks them again on completion.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions, 'review'));
-  register('receive_task', 'worker', 'Claim or recover the active task, otherwise claim the oldest queued task.', z.object({}), () => store.receive());
+  register('receive_task', 'worker', 'Claim or recover a specific task using task_id. Manual startup requires the task ID selected by the user. Older standalone bridges also support claiming the oldest queued task.', z.object({ task_id: z.string().uuid().optional() }), async ({ task_id }) => { await beforeReceive(task_id); return store.receive(task_id); });
   register('complete_task', 'worker', 'Submit a structured report for the active task. For reviews, include reviewed_files for every path in review_input; the bridge adds the initial snapshot and change-during-review flag.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
   register('get_task', 'either', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => {
     if (agent && agent !== roleContext.getStore()) throw new Error('Agent role does not match the connection credential');
@@ -288,7 +316,7 @@ function registerTools(store, roleContext) {
   return server;
 }
 
-export async function startBridge({ project, db, port = 3999, roleTokens }) {
+export async function startBridge({ project, db, port = 3999, roleTokens, manage }) {
   if (!roleTokens?.coordinator || !roleTokens?.worker || roleTokens.coordinator === roleTokens.worker) {
     throw new Error('Distinct coordinator and worker credentials are required');
   }
@@ -298,16 +326,18 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
   try { store = createStore(database, canonicalProject); }
   catch (error) { database.close(); throw error; }
   const roleContext = new AsyncLocalStorage();
-  const handler = createMcpHandler(() => registerTools(store, roleContext));
+  const handler = createMcpHandler(() => registerTools(store, roleContext, async taskId => { await lifecycle?.authorizePickup(taskId); }));
   const nodeHandler = toNodeHandler(handler);
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
   let a2aHandler;
+  let lifecycle;
   const httpServer = createServer((req, res) => {
     if (!validateHost(req, res) || !validateOrigin(req, res)) return;
     const isCard = req.method === 'GET' && req.url === '/.well-known/agent-card.json';
     const isMcp = req.url === '/mcp';
-    if (!isCard && !isMcp && !/^\/tasks\/|^\/message:send$/.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
+    const isLocal = Boolean(lifecycle) && ['/local/status', '/local/action'].includes(req.url);
+    if (!isCard && !isMcp && !isLocal && !/^\/tasks\/|^\/message:send$/.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
     const supplied = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     const matches = (expected) => {
       if (!supplied) return false;
@@ -316,6 +346,23 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
       return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
     };
     const role = matches(roleTokens.coordinator) ? 'coordinator' : matches(roleTokens.worker) ? 'worker' : null;
+    lifecycle?.touch();
+    if (isLocal) {
+      if (role !== 'coordinator') { res.writeHead(401); res.end('Unauthorized'); return; }
+      void (async () => {
+        try {
+          let result;
+          if (req.method === 'GET' && req.url === '/local/status') result = lifecycle.status();
+          else if (req.method === 'POST' && req.url === '/local/action') {
+            let body = '';
+            for await (const chunk of req) { body += chunk; if (body.length > 65536) throw new Error('Request too large'); }
+            result = await lifecycle.action(JSON.parse(body));
+          } else throw new Error('Unsupported local operation');
+          res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(result));
+        } catch (error) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: error.message })); }
+      })();
+      return;
+    }
     if (isCard) { void a2aHandler(req, res); return; }
     if (!isMcp) {
       if (role !== 'coordinator') { res.writeHead(401); res.end('Unauthorized'); return; }
@@ -326,12 +373,16 @@ export async function startBridge({ project, db, port = 3999, roleTokens }) {
     roleContext.run(role, () => { void nodeHandler(req, res); });
   });
   await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(port, '127.0.0.1', resolve); });
-  a2aHandler = createA2aHandler(store, canonicalProject, `http://127.0.0.1:${httpServer.address().port}`);
+  a2aHandler = createA2aHandler(store, canonicalProject, `http://127.0.0.1:${httpServer.address().port}`, () => lifecycle?.wake());
+  lifecycle = manage?.(store);
   return {
     url: `http://127.0.0.1:${httpServer.address().port}/mcp`,
     async close() {
-      await new Promise((resolve, reject) => httpServer.close(error => error ? reject(error) : resolve()));
       await handler.close();
+      await new Promise((resolve, reject) => {
+        httpServer.close(error => error ? reject(error) : resolve());
+        httpServer.closeIdleConnections();
+      });
       database.close();
     },
   };

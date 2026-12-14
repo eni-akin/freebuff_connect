@@ -290,11 +290,13 @@ function createStore(db, project) {
         return task(id);
       });
     },
-    resume(id) {
+    resume(id, reconciliation) {
       confirmed('coordinator');
       return transaction(() => {
         const current = task(id);
         if (current.status !== 'interrupted' || current.cancellation_requested) throw new Error(`Task is ${current.status}${current.cancellation_requested ? ' with cancellation requested' : ''}, not resumable`);
+        if (current.kind === 'task' && current.progress?.completed_actions?.length && !reconciliation?.trim()) throw new Error('Task resume requires a reconciliation of local and external state');
+        if (reconciliation) db.prepare('INSERT INTO task_messages(task_id, agent, message, at) VALUES (?, ?, ?, ?)').run(id, 'coordinator', reconciliation, now());
         record(id, 'queued');
         return task(id);
       });
@@ -332,7 +334,7 @@ function registerTools(store, roleContext, beforeReceive = async () => {}) {
   register('reply_clarification', 'coordinator', 'Answer the worker and return the task to active work.', z.object({ task_id: z.string().uuid(), message: z.string().min(1) }), ({ task_id, message }) => store.reply(task_id, message));
   register('request_cancellation', 'coordinator', 'Cancel queued work or request cancellation of claimed work.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.cancel(task_id));
   register('acknowledge_cancellation', 'worker', 'Confirm that the worker stopped after a cancellation request.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.acknowledgeCancellation(task_id));
-  register('resume_task', 'coordinator', 'Requeue an interrupted task explicitly.', z.object({ task_id: z.string().uuid() }), ({ task_id }) => store.resume(task_id));
+  register('resume_task', 'coordinator', 'Requeue an interrupted task after reconciling local and external state.', z.object({ task_id: z.string().uuid(), reconciliation: z.string().optional() }), ({ task_id, reconciliation }) => store.resume(task_id, reconciliation));
   return server;
 }
 

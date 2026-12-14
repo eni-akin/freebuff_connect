@@ -82,7 +82,7 @@ export function createA2aHandler(store, project, baseUrl, onSubmission = () => {
           if (input.contextId && input.contextId !== input.taskId) throw new Error('Context ID does not match the task');
           const current = store.get(input.taskId);
           if (current.status === 'awaiting_clarification' && typeof data?.answer === 'string' && data.answer.trim()) task = store.reply(input.taskId, data.answer);
-          else if (current.status === 'interrupted' && data?.operation === 'resume') task = store.resume(input.taskId);
+          else if (current.status === 'interrupted' && data?.operation === 'resume') task = store.resume(input.taskId, data.reconciliation);
           else throw new Error('Task does not accept this message');
         } else {
           if (!['review', 'task'].includes(data?.operation)) throw new Error('Unsupported operation');

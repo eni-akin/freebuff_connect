@@ -9,7 +9,7 @@ server.registerTool('freebuff_connect', {
   inputSchema: z.object({
     operation: z.string(), project: z.string(), fingerprint: z.string().optional(),
     requestId: z.string().optional(), title: z.string().optional(), instructions: z.string().optional(), kind: z.enum(['review', 'task']).optional(),
-    taskId: z.string().optional(), answer: z.string().optional(),
+    taskId: z.string().optional(), answer: z.string().optional(), reconciliation: z.string().optional(),
   }),
 }, async request => {
   try {

@@ -169,7 +169,7 @@ async function launchUnlocked(request) {
   }
   if (request.operation === 'cancel') return api(running, `/tasks/${request.taskId}:cancel`, {});
   if (['resume', 'reply'].includes(request.operation)) {
-    const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume' } : { answer: request.answer } }] } });
+    const result = await api(running, '/message:send', { message: { messageId: request.requestId ?? randomUUID(), taskId: request.taskId, role: 'ROLE_USER', parts: [{ data: request.operation === 'resume' ? { operation: 'resume', reconciliation: request.reconciliation } : { answer: request.answer } }] } });
     if (request.operation === 'resume') await api(running, '/local/action', { operation: 'retry' });
     return { ...result, ...(executionMode === 'manual' ? { handoff: manualHandoff(config, running, request.taskId, result.task.metadata.kind) } : {}) };
   }

@@ -45,8 +45,8 @@ async function stopWorker() {
 function prompt() {
   return `Use ONLY the freebuff-connect MCP bridge at http://127.0.0.1:${config.port}/mcp. ` +
     `Confirm project_path ${JSON.stringify(config.project)} as worker. Call receive_task. ` +
-    'Follow the received task kind and instructions. For a review, inspect every path in review_input.changes, use inspection-only commands, and do not edit files. For a general task, carry out its objective using needed edits, commands, tests, and Git operations. Merge, deploy, publish, delete remote resources, or spend money only if explicitly authorized in the task. Do not read or expose credentials. ' +
-    'For general tasks, call report_progress after meaningful partial work and before consequential external actions, then record their result. Submit complete_task with summary, findings, checks, and unverified. For reviews, include reviewed_files for every changed path. For general tasks, include relevant changed_files, commits, pull_requests, artifacts, and external_actions. ' +
+    'Follow the received task. For reviews, inspect every review_input path with read-only commands and no edits. For general tasks, edit, test, and use Git as needed. Merge, deploy, publish, delete remotely, or spend only when explicitly authorized. Record progress and external actions. Do not expose credentials. ' +
+    'Submit complete_task with summary, findings, checks, and unverified. Reviews also need reviewed_files. General tasks should list changed_files, commits, pull_requests, artifacts, and external_actions. ' +
     'Use request_clarification when needed. Check get_task for cancellation_requested and acknowledge_cancellation after stopping. ' +
     'After completing a task, call receive_task again. If null, end the turn. Do not use another bridge or project.';
 }

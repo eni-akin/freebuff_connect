@@ -122,6 +122,27 @@ test('A2A general task carries its objective and execution result through MCP', 
   assert.deepEqual(completed.body.artifacts[0].parts[1].data.changed_files, ['calculator.js']);
 });
 
+test('interrupted general task needs a recorded reconciliation before resume', async t => {
+  const f = await fixture(t);
+  let bridge = await f.start();
+  const submitted = await a2a(bridge, '/message:send', { method: 'POST', body: { message: {
+    messageId: 'resume-task', role: 'ROLE_USER', parts: [{ data: { operation: 'task', project: f.project, title: 'Publish', instructions: 'Publish authorized release' } }],
+  } } });
+  const id = submitted.body.task.id;
+  const worker = await f.connect('worker');
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  await call(worker, 'receive_task', { task_id: id });
+  await call(worker, 'report_progress', { task_id: id, summary: 'Release submitted', completed_actions: ['Sent publication request'], remaining: ['Confirm outcome'] });
+  await f.stop();
+  bridge = await f.start();
+  const resume = reconciliation => a2a(bridge, '/message:send', { method: 'POST', body: { message: {
+    messageId: 'resume-attempt', taskId: id, role: 'ROLE_USER', parts: [{ data: { operation: 'resume', reconciliation } }],
+  } } });
+  assert.equal((await resume()).status, 400);
+  assert.deepEqual((await a2a(bridge, `/tasks/${id}`)).body.metadata.progress.completed_actions, ['Sent publication request']);
+  assert.equal((await resume('Checked the release registry; publication did not complete')).status, 200);
+});
+
 test('A2A clarification, restart resume, and acknowledged cancellation share MCP state', async (t) => {
   const f = await fixture(t);
   execFileSync('git', ['init', '-q', f.project]);

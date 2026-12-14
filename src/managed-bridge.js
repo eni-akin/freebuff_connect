@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { startBridge } from './server.js';
-import { credentials, projectConfig, saveJson, stateRoot } from './launch-config.js';
+import { credentials, projectConfig, readJson, saveJson, stateRoot } from './launch-config.js';
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
 const tokens = await credentials();
@@ -19,6 +19,10 @@ let tickRunning = false;
 let closing = false;
 let timer;
 let executionEnabled = false;
+const blockFile = path.join(config.directory, 'provider-block.json');
+let providerBlock = await readJson(blockFile);
+if (providerBlock?.fingerprint !== config.fingerprint) providerBlock = null;
+if (providerBlock) { workerError = providerBlock.reason; failures = 2; }
 
 async function shutdown() {
   if (closing) return;
@@ -61,13 +65,24 @@ function launchWorker(store) {
   child.startedAt = started;
   child.stdin.on('error', () => {});
   child.stdin.write(JSON.stringify({ command: [config.worker.command, ...config.worker.args, '--cwd', config.project, '--trust-agents'], project: config.project, prompt: prompt() }) + '\n');
+  let recentOutput = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
     // Preserve terminal output for on-demand observation without echoing it to Codex.
     void appendFile(log, chunk, { mode: 0o600 }).catch(() => {});
+    recentOutput = (recentOutput + chunk.toString('utf8')).slice(-32768);
+    const plain = recentOutput.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+    if (!providerBlock && /refused and recorded as strike|free mode[\s\S]*another program|5 strikes suspend/i.test(plain)) {
+      const reason = 'Freebuff refused programmatic execution. Automatic retries are blocked. Configure a provider-supported worker mode before continuing.';
+      providerBlock = { fingerprint: config.fingerprint, reason, observedAt: new Date().toISOString() };
+      workerError = reason;
+      failures = 2;
+      void saveJson(blockFile, providerBlock).then(() => stopWorker()).catch(error => { workerError = error.message; });
+    }
   });
   child.on('error', error => { workerError = error.message; });
   child.on('close', () => {
     worker = null;
+    if (providerBlock) { workerError = providerBlock.reason; failures = 2; return; }
     if (!closing && store.list().some(task => ['active', 'awaiting_clarification'].includes(task.status))) {
       store.interrupt();
       workerError = 'Worker stopped after claiming work. Explicit resume is required.';
@@ -104,7 +119,7 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
         }
         lastStates = new Map(tasks.map(task => [task.id, task.status]));
         lastCancellations = new Map(tasks.map(task => [task.id, task.cancellation_requested]));
-        if (executionEnabled && !worker && store.pickupMode() === 'enabled' && tasks.some(task => task.status === 'queued') && !tasks.some(task => task.status === 'interrupted') && failures < 2) {
+        if (executionEnabled && !providerBlock && !worker && store.pickupMode() === 'enabled' && tasks.some(task => task.status === 'queued') && !tasks.some(task => task.status === 'interrupted') && failures < 2) {
           if (attempted) failures++;
           if (failures < 2) {
             const current = await projectConfig(config.project);
@@ -131,12 +146,13 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
       },
       wake() { executionEnabled = true; },
       touch() { lastActivity = Date.now(); },
-      status() { return { project: config.project, fingerprint: config.fingerprint, pid: process.pid, instance: config.instance, pickupMode: store.pickupMode(), workerRunning: Boolean(worker), workerError, launchFailures: failures, tasks: store.list(), log }; },
+      status() { return { project: config.project, fingerprint: config.fingerprint, pid: process.pid, instance: config.instance, pickupMode: store.pickupMode(), workerRunning: Boolean(worker), workerError, providerBlock, launchFailures: failures, tasks: store.list(), log }; },
       async action(request) {
         if (request.operation === 'pause') store.setPickupMode('paused');
         else if (request.operation === 'unpause') { store.setPickupMode('enabled'); executionEnabled = true; }
         else if (request.operation === 'revoke') store.setPickupMode('revoked');
         else if (request.operation === 'retry') {
+          if (providerBlock) throw new Error(providerBlock.reason);
           if (store.list().some(task => task.status === 'interrupted')) throw new Error('Explicit resume is required for interrupted work');
           failures = 0; attempted = false; workerError = null; executionEnabled = true;
         } else if (request.operation === 'stop') {

@@ -196,3 +196,19 @@ test('revoke requests cancellation of a claimed review and preserves its readabl
   assert.equal((await f.run('report', { taskId: review.task.id })).status.state, 'TASK_STATE_CANCELED');
   assert.equal((await f.run('inspect')).approved, false);
 });
+
+test('a provider refusal blocks automatic and explicit launch retries across bridge restarts', async (t) => {
+  const f = await fixture(t);
+  await f.approve({ command: process.execPath, args: [path.resolve('fixtures/worker.mjs'), '--provider-refusal'] });
+  const review = await f.run('delegate', { requestId: 'provider-refused', title: 'Blocked review' });
+  const blocked = await waitFor(f, s => Boolean(s.providerBlock) && !s.workerRunning);
+  assert.equal(blocked.tasks[0].id, review.task.id);
+  assert.equal(blocked.tasks[0].status, 'queued');
+  assert.equal((await f.run('retry')).code, 'PROVIDER_BLOCKED');
+  assert.equal((await f.run('delegate', { requestId: 'no-retry', title: 'No retry' })).code, 'PROVIDER_BLOCKED');
+  await f.run('cancel', { taskId: review.task.id });
+  await f.run('stop');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.ok((await f.run('status')).providerBlock);
+  assert.equal((await f.run('status')).workerRunning, false);
+});

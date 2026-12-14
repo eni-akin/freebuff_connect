@@ -7,6 +7,10 @@ if (process.env.BRIDGE_COORDINATOR_TOKEN) throw new Error('Worker must not inher
 const input = readline.createInterface({ input: process.stdin });
 console.log('Enter a coding task');
 await new Promise(resolve => input.once('line', resolve));
+if (process.argv.includes('--provider-refusal')) {
+  console.log('Freebuff free mode refused this request from another program. It was refused and recorded as strike 1 of 5.');
+  await new Promise(() => {});
+}
 const marker = path.join(process.cwd(), '.git', 'worker-attempts');
 let attempts = 0;
 try { attempts = Number(await readFile(marker, 'utf8')); } catch {}

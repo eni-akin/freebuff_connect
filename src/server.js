@@ -135,7 +135,7 @@ function createStore(db, project) {
     pickupMode() { return db.prepare("SELECT value FROM metadata WHERE key = 'pickup_mode'").get()?.value ?? 'enabled'; },
     applyApproval(approvedAt) {
       if (db.prepare("SELECT value FROM metadata WHERE key = 'applied_approval'").get()?.value !== approvedAt) {
-        this.setPickupMode('enabled');
+        if (this.pickupMode() === 'revoked') this.setPickupMode('enabled');
         db.prepare("INSERT INTO metadata(key,value) VALUES ('applied_approval',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(approvedAt);
       }
     },
@@ -282,12 +282,12 @@ function toolResponse(value) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }] };
 }
 
-function registerTools(store, roleContext) {
+function registerTools(store, roleContext, beforeReceive = async () => {}) {
   const server = new McpServer({ name: 'freebuff-task-exchange', version: '0.1.0' });
   const register = (name, role, description, inputSchema, fn) => server.registerTool(name, { description, inputSchema }, async (args) => {
     try {
       if (role !== 'either' && roleContext.getStore() !== role) throw new Error(`This tool requires the ${role} role`);
-      return toolResponse(fn(args));
+      return toolResponse(await fn(args));
     }
     catch (error) { return { content: [{ type: 'text', text: error.message }], isError: true }; }
   });
@@ -297,7 +297,7 @@ function registerTools(store, roleContext) {
   });
   register('submit_task', 'coordinator', 'Queue a task; reuse request_id to retry safely.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions));
   register('submit_review', 'coordinator', 'Queue a read-only Git worktree review. The worker must inspect every changed file. Shell commands may inspect the project but must not affect the repository or edit files. The bridge records changed files when claimed and checks them again on completion.', z.object({ request_id: z.string().min(1), title: z.string().min(1), instructions: z.string().min(1) }), ({ request_id, title, instructions }) => store.submit(request_id, title, instructions, 'review'));
-  register('receive_task', 'worker', 'Claim or recover the active task, otherwise claim the oldest queued task.', z.object({}), () => store.receive());
+  register('receive_task', 'worker', 'Claim or recover the active task, otherwise claim the oldest queued task.', z.object({}), async () => { await beforeReceive(); return store.receive(); });
   register('complete_task', 'worker', 'Submit a structured report for the active task. For reviews, include reviewed_files for every path in review_input; the bridge adds the initial snapshot and change-during-review flag.', z.object({ task_id: z.string().uuid(), result: reportSchema }), ({ task_id, result }) => store.complete(task_id, result));
   register('get_task', 'either', 'Get status, history, and report for a task.', z.object({ task_id: z.string().uuid(), agent: z.enum(['coordinator', 'worker']).optional() }), ({ task_id, agent }) => {
     if (agent && agent !== roleContext.getStore()) throw new Error('Agent role does not match the connection credential');
@@ -321,7 +321,7 @@ export async function startBridge({ project, db, port = 3999, roleTokens, manage
   try { store = createStore(database, canonicalProject); }
   catch (error) { database.close(); throw error; }
   const roleContext = new AsyncLocalStorage();
-  const handler = createMcpHandler(() => registerTools(store, roleContext));
+  const handler = createMcpHandler(() => registerTools(store, roleContext, async () => { await lifecycle?.authorizePickup(); }));
   const nodeHandler = toNodeHandler(handler);
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
@@ -368,13 +368,16 @@ export async function startBridge({ project, db, port = 3999, roleTokens, manage
     roleContext.run(role, () => { void nodeHandler(req, res); });
   });
   await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(port, '127.0.0.1', resolve); });
-  a2aHandler = createA2aHandler(store, canonicalProject, `http://127.0.0.1:${httpServer.address().port}`);
+  a2aHandler = createA2aHandler(store, canonicalProject, `http://127.0.0.1:${httpServer.address().port}`, () => lifecycle?.wake());
   lifecycle = manage?.(store);
   return {
     url: `http://127.0.0.1:${httpServer.address().port}/mcp`,
     async close() {
-      await new Promise((resolve, reject) => httpServer.close(error => error ? reject(error) : resolve()));
       await handler.close();
+      await new Promise((resolve, reject) => {
+        httpServer.close(error => error ? reject(error) : resolve());
+        httpServer.closeIdleConnections();
+      });
       database.close();
     },
   };

@@ -90,7 +90,7 @@ async function launchUnlocked(request) {
     await saveJson(path.join(config.directory, 'approval.json'), { project: config.project, worker: config.worker, files: config.files, fingerprint: config.fingerprint, approvedAt: new Date().toISOString() });
     if (bridgeRunning) {
       const status = await api(active, '/local/status');
-      if (status.fingerprint === config.fingerprint) await api(active, '/local/action', { operation: 'unpause' });
+      if (status.fingerprint === config.fingerprint && status.pickupMode === 'revoked') await api(active, '/local/action', { operation: 'unpause' });
     }
     return { project: config.project, approved: true };
   }

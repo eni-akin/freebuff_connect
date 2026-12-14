@@ -18,6 +18,7 @@ let lastActivity = Date.now();
 let tickRunning = false;
 let closing = false;
 let timer;
+let executionEnabled = false;
 
 async function shutdown() {
   if (closing) return;
@@ -84,6 +85,7 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
     else if (approval.saved?.approvedAt) store.applyApproval(approval.saved.approvedAt);
     timer = setInterval(() => { void tick(store).catch(error => { workerError = error.message; }); }, 500);
     let lastStates = new Map();
+    let lastCancellations = new Map();
     async function tick() {
       if (tickRunning || closing) return;
       tickRunning = true;
@@ -93,12 +95,18 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
         const active = tasks.some(task => ['active', 'awaiting_clarification'].includes(task.status));
         if (worker && (!unfinished || (!active && store.pickupMode() !== 'enabled'))) { await stopWorker(); failures = 0; attempted = false; }
         if (worker && tasks.some(task => task.status === 'active' && lastStates.get(task.id) === 'awaiting_clarification')) worker.stdin.write(prompt() + '\n');
+        if (worker) {
+          for (const task of tasks) if (task.cancellation_requested && !lastCancellations.get(task.id)) {
+            worker.stdin.write(`Check get_task for task ${task.id}. Cancellation was requested. Stop reviewing and call acknowledge_cancellation for this task, then end the turn.\n`);
+          }
+        }
         lastStates = new Map(tasks.map(task => [task.id, task.status]));
-        if (!worker && store.pickupMode() === 'enabled' && tasks.some(task => task.status === 'queued') && !tasks.some(task => task.status === 'interrupted') && failures < 2) {
+        lastCancellations = new Map(tasks.map(task => [task.id, task.cancellation_requested]));
+        if (executionEnabled && !worker && store.pickupMode() === 'enabled' && tasks.some(task => task.status === 'queued') && !tasks.some(task => task.status === 'interrupted') && failures < 2) {
           if (attempted) failures++;
           if (failures < 2) {
             const current = await projectConfig(config.project);
-            if (!current.approved) throw new Error('Launch approval changed. Inspect and approve before retrying.');
+            if (!current.approved || current.fingerprint !== config.fingerprint) throw new Error('Launch configuration changed. Inspect, approve, and restart before retrying.');
             launchWorker(store);
           }
         }
@@ -111,15 +119,24 @@ bridge = await startBridge({ project: config.project, db: path.join(config.direc
       } finally { tickRunning = false; }
     }
     return {
+      async authorizePickup() {
+        if (store.list().some(task => ['active', 'awaiting_clarification'].includes(task.status))) return;
+        const current = await projectConfig(config.project);
+        if (!current.approved || current.fingerprint !== config.fingerprint) {
+          store.setPickupMode(current.saved?.revoked ? 'revoked' : 'paused');
+          throw new Error('Launch approval changed. Inspect and approve before claiming new work.');
+        }
+      },
+      wake() { executionEnabled = true; },
       touch() { lastActivity = Date.now(); },
-      status() { return { project: config.project, pid: process.pid, instance: config.instance, pickupMode: store.pickupMode(), workerRunning: Boolean(worker), workerError, launchFailures: failures, tasks: store.list(), log }; },
+      status() { return { project: config.project, fingerprint: config.fingerprint, pid: process.pid, instance: config.instance, pickupMode: store.pickupMode(), workerRunning: Boolean(worker), workerError, launchFailures: failures, tasks: store.list(), log }; },
       async action(request) {
         if (request.operation === 'pause') store.setPickupMode('paused');
-        else if (request.operation === 'unpause') store.setPickupMode('enabled');
+        else if (request.operation === 'unpause') { store.setPickupMode('enabled'); executionEnabled = true; }
         else if (request.operation === 'revoke') store.setPickupMode('revoked');
         else if (request.operation === 'retry') {
           if (store.list().some(task => task.status === 'interrupted')) throw new Error('Explicit resume is required for interrupted work');
-          failures = 0; attempted = false; workerError = null;
+          failures = 0; attempted = false; workerError = null; executionEnabled = true;
         } else if (request.operation === 'stop') {
           if (store.list().some(task => ['queued', 'active', 'awaiting_clarification', 'interrupted'].includes(task.status))) throw new Error('Project has unfinished work');
           setTimeout(() => void shutdown(), 50);

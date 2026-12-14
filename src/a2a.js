@@ -57,7 +57,7 @@ async function readJson(req) {
   return JSON.parse(raw);
 }
 
-export function createA2aHandler(store, project, baseUrl) {
+export function createA2aHandler(store, project, baseUrl, onSubmission = () => {}) {
   const card = {
     name: 'Freebuff Connect', description: 'Review uncommitted changes in the selected local project.',
     supportedInterfaces: [{ url: baseUrl, protocolBinding: 'HTTP+JSON', protocolVersion: '1.0' }],
@@ -89,6 +89,7 @@ export function createA2aHandler(store, project, baseUrl) {
           store.confirm('coordinator', project);
           task = store.submit(`a2a:${input.messageId}`, data.title, data.instructions?.trim() || 'Review all uncommitted changes and untracked files.', 'review');
         }
+        onSubmission(task);
         return respond(res, 200, { task: asA2aTask(task) });
       }
       const match = /^\/tasks\/([0-9a-f-]+)(:cancel)?(?:\?.*)?$/.exec(req.url ?? '');

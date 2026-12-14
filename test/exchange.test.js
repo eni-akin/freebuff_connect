@@ -49,6 +49,93 @@ async function error(client, name, args) {
   return result.content[0].text;
 }
 
+async function a2a(bridge, route, { method = 'GET', token = 'test-coordinator-token', body } = {}) {
+  const response = await fetch(new URL(route, bridge.url), { method, headers: {
+    'A2A-Version': '1.0', Authorization: `Bearer ${token}`,
+    ...(body ? { 'Content-Type': 'application/a2a+json' } : {}),
+  }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const text = await response.text();
+  return { status: response.status, body: text.startsWith('{') ? JSON.parse(text) : text };
+}
+
+test('A2A review is completed through MCP and retrieved with the same task ID', async (t) => {
+  const f = await fixture(t);
+  execFileSync('git', ['init', '-q', f.project]);
+  await writeFile(path.join(f.project, 'new.txt'), 'review me');
+  const bridge = await f.start();
+  const card = await a2a(bridge, '/.well-known/agent-card.json', { token: 'invalid' });
+  assert.equal(card.status, 200);
+  assert.equal(card.body.skills[0].id, 'review');
+  assert.equal(await a2a(bridge, '/tasks/123', { token: 'invalid' }).then(r => r.status), 401);
+  const worker = await f.connect('worker');
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const request = { message: { messageId: 'a2a-one', role: 'ROLE_USER', parts: [{ data: {
+    operation: 'review', project: f.project, title: 'Review changes', instructions: 'Check the new file',
+  } }] } };
+  const submitted = await a2a(bridge, '/message:send', { method: 'POST', body: request });
+  assert.equal(submitted.status, 200);
+  const id = submitted.body.task.id;
+  assert.equal(submitted.body.task.status.state, 'TASK_STATE_SUBMITTED');
+  assert.equal((await a2a(bridge, '/message:send', { method: 'POST', body: request })).body.task.id, id);
+  const conflict = structuredClone(request);
+  conflict.message.parts[0].data.instructions = 'Different request';
+  assert.equal((await a2a(bridge, '/message:send', { method: 'POST', body: conflict })).status, 409);
+  const assignment = await call(worker, 'receive_task', {});
+  assert.equal(assignment.id, id);
+  assert.deepEqual(assignment.review_input.changes.map(change => change.path), ['new.txt']);
+  await call(worker, 'complete_task', { task_id: id, result: { summary: 'New file checked', findings: [], checks: ['Read new.txt'], unverified: [], reviewed_files: ['new.txt'] } });
+  const completed = await a2a(bridge, `/tasks/${id}`);
+  assert.equal(completed.body.status.state, 'TASK_STATE_COMPLETED');
+  assert.equal(completed.body.artifacts[0].parts[0].text, 'New file checked');
+  assert.equal(completed.body.artifacts[0].parts[1].data.reviewed_input.changed_during_review, false);
+  const coordinator = await f.connect();
+  assert.equal((await call(coordinator, 'get_task', { task_id: id })).result.summary, 'New file checked');
+});
+
+test('A2A clarification, restart resume, and acknowledged cancellation share MCP state', async (t) => {
+  const f = await fixture(t);
+  execFileSync('git', ['init', '-q', f.project]);
+  let bridge = await f.start();
+  const worker = await f.connect('worker');
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const submit = (messageId) => a2a(bridge, '/message:send', { method: 'POST', body: { message: { messageId, role: 'ROLE_USER', parts: [{ data: { operation: 'review', project: f.project, title: 'Review' } }] } } });
+  const id = (await submit('control-one')).body.task.id;
+  await call(worker, 'receive_task', {});
+  await call(worker, 'request_clarification', { task_id: id, message: 'Which area matters?' });
+  assert.match((await a2a(bridge, `/tasks/${id}`)).body.status.message.parts[0].text, /Which area/);
+  const answer = await a2a(bridge, '/message:send', { method: 'POST', body: { message: { messageId: 'answer-one', taskId: id, role: 'ROLE_USER', parts: [{ data: { answer: 'Error handling' } }] } } });
+  assert.equal(answer.body.task.status.state, 'TASK_STATE_WORKING');
+  await f.stop();
+  bridge = await f.start();
+  assert.equal((await a2a(bridge, `/tasks/${id}`)).body.status.state, 'TASK_STATE_INPUT_REQUIRED');
+  const resumed = await a2a(bridge, '/message:send', { method: 'POST', body: { message: { messageId: 'resume-one', taskId: id, role: 'ROLE_USER', parts: [{ data: { operation: 'resume' } }] } } });
+  assert.equal(resumed.body.task.id, id);
+  assert.equal(resumed.body.task.status.state, 'TASK_STATE_SUBMITTED');
+  const queued = (await submit('control-two')).body.task.id;
+  assert.equal((await a2a(bridge, `/tasks/${queued}:cancel`, { method: 'POST' })).body.status.state, 'TASK_STATE_CANCELED');
+  const workerAfterRestart = await f.connect('worker');
+  assert.equal((await call(workerAfterRestart, 'receive_task', {})).id, id);
+  const pending = await a2a(bridge, `/tasks/${id}:cancel`, { method: 'POST' });
+  assert.equal(pending.body.status.state, 'TASK_STATE_WORKING');
+  assert.equal(pending.body.metadata.cancellationRequested, true);
+  await call(workerAfterRestart, 'acknowledge_cancellation', { task_id: id });
+  assert.equal((await a2a(bridge, `/tasks/${id}`)).body.status.state, 'TASK_STATE_CANCELED');
+});
+
+test('A2A rejects invalid submissions without queueing work', async (t) => {
+  const f = await fixture(t);
+  execFileSync('git', ['init', '-q', f.project]);
+  const bridge = await f.start();
+  const worker = await f.connect('worker');
+  await call(worker, 'confirm_project', { agent: 'worker', project_path: f.project });
+  const submit = (messageId, data) => a2a(bridge, '/message:send', { method: 'POST', body: { message: { messageId, role: 'ROLE_USER', parts: [{ data }] } } });
+  assert.equal((await submit('wrong-project', { operation: 'review', project: '/wrong', title: 'Review' })).status, 400);
+  assert.equal((await submit('wrong-operation', { operation: 'implement', project: f.project, title: 'Build' })).status, 400);
+  assert.equal(await call(worker, 'receive_task', {}), null);
+  assert.equal((await a2a(bridge, '/message:send', { method: 'POST', token: 'bad', body: { message: { messageId: 'unauthorized', role: 'ROLE_USER', parts: [{ data: { operation: 'review', project: f.project, title: 'Review' } }] } } })).status, 401);
+  assert.equal(await call(worker, 'receive_task', {}), null);
+});
+
 test('two assignments complete in order with correlated results across restart', async (t) => {
   const f = await fixture(t);
   await f.start();

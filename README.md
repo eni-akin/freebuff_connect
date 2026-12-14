@@ -29,6 +29,20 @@ The coordinator can call `request_cancellation`. A queued task becomes `cancelle
 
 Run the public MCP boundary tests with `npm test`.
 
+## A2A review interface
+
+An A2A client can discover the review skill at `http://127.0.0.1:3999/.well-known/agent-card.json`. The card is public and lists the HTTP+JSON interface, protocol version 1.0, and bearer authentication. Send `Authorization: Bearer <coordinator token>` and `A2A-Version: 1.0` on task requests. Send `Content-Type: application/a2a+json` with messages.
+
+Submit a review with `POST /message:send`. The message needs a stable `messageId` and a data part containing `operation`, the canonical selected `project` path, a `title`, and optional `instructions`:
+
+```json
+{"message":{"messageId":"review-request-1","role":"ROLE_USER","parts":[{"data":{"operation":"review","project":"/absolute/path/to/project","title":"Review changes","instructions":"Pay attention to error handling"}}]}}
+```
+
+The response contains a task ID. Retry the same message ID and content after a lost response to retrieve the same task. A changed request with that ID fails. Use `GET /tasks/{id}` to poll. A completed task has a report artifact with a text summary and structured JSON data. Freebuff still claims and completes this assignment through MCP.
+
+When the task requests clarification, send another message to `POST /message:send` with the task ID and a data part such as `{"answer":"Focus on error handling"}`. An interrupted task requires a message with that task ID and `{"operation":"resume"}`. Use `POST /tasks/{id}:cancel` to cancel. For claimed work, the returned task keeps a pending cancellation indication until the worker acknowledges it.
+
 See the [pilot runbook and observed evidence](docs/pilot.md) for client setup, waiting instructions, and limitations.
 
 ## Intended workflow

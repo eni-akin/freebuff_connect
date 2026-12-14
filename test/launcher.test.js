@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -178,7 +178,7 @@ test('an idle bridge switches projects and unfinished work prevents a switch', a
   assert.equal((await f.run('status', { project: other })).code, 'PROJECT_BUSY');
   await f.run('cancel', { taskId: held.task.id });
   const switched = await f.run('status', { project: other });
-  assert.equal(switched.project, other);
+  assert.equal(switched.project, await realpath(other));
   assert.equal(switched.workerRunning, false);
   await f.run('stop', { project: other });
   await new Promise(resolve => setTimeout(resolve, 300));

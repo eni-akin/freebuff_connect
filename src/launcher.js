@@ -39,7 +39,7 @@ async function ensureBridge(config) {
   if (active && processAlive(active.pid)) {
     const status = await api(active, '/local/status');
     if (status.instance !== active.instance || status.project !== active.project) throw new Error('Running bridge identity does not match the launcher');
-    if (active.project === config.project) return active;
+    if (active.project === config.project && status.fingerprint === config.fingerprint) return active;
     if (status.workerRunning || status.tasks.some(task => ['queued', 'active', 'awaiting_clarification', 'interrupted'].includes(task.status))) {
       const error = new Error(`Project is busy: ${active.project}. Ask how to proceed before switching.`);
       error.code = 'PROJECT_BUSY';
@@ -60,7 +60,7 @@ async function ensureBridge(config) {
   await credentials();
   const instance = randomUUID();
   const boot = path.join(config.directory, 'boot.json');
-  await saveJson(boot, { project: config.project, directory: config.directory, worker: config.worker, port, idleMs, instance });
+  await saveJson(boot, { project: config.project, directory: config.directory, worker: config.worker, fingerprint: config.fingerprint, port, idleMs, instance });
   const label = 'local.freebuff-connect.' + createHash('sha256').update(stateRoot).digest('hex').slice(0, 16);
   try { execFileSync('/bin/launchctl', ['remove', label], { stdio: 'ignore' }); } catch {}
   const environment = [`FREEBUFF_CONNECT_STATE=${stateRoot}`, `PATH=${process.env.PATH}`];
@@ -88,7 +88,10 @@ async function launchUnlocked(request) {
   if (request.operation === 'approve') {
     if (request.fingerprint !== config.fingerprint) return { code: 'APPROVAL_REQUIRED', error: 'Inspect and approve the current launch fingerprint' };
     await saveJson(path.join(config.directory, 'approval.json'), { project: config.project, worker: config.worker, files: config.files, fingerprint: config.fingerprint, approvedAt: new Date().toISOString() });
-    if (bridgeRunning) await api(active, '/local/action', { operation: 'unpause' });
+    if (bridgeRunning) {
+      const status = await api(active, '/local/status');
+      if (status.fingerprint === config.fingerprint) await api(active, '/local/action', { operation: 'unpause' });
+    }
     return { project: config.project, approved: true };
   }
   if (!config.approved && !['report', 'status', 'logs', 'revoke', 'stop', 'cancel'].includes(request.operation)) return { code: 'APPROVAL_REQUIRED', error: 'Inspect the project and approve its current launch configuration', fingerprint: config.fingerprint };
